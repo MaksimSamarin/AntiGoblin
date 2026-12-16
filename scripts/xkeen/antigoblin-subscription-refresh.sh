@@ -25,6 +25,7 @@ case "$ENABLED" in ''|*[!0-9]*) ENABLED=0 ;; esac
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG"; }
 [ -x /opt/bin/qjs ] || { log "subscription_refresh skipped: quickjs missing"; exit 1; }
 [ -f "$RUNTIME" ] || { log "subscription_refresh skipped: runtime missing"; exit 1; }
+XRAY_BIN=/opt/sbin/xray
 . "$RUNTIME"
 
 xray_redirect_pid() {
@@ -78,11 +79,22 @@ test_candidate() (
   CANDIDATE_DIR="$WORK_DIR/candidate-$CANDIDATE_ID"
   build_candidate "$CANDIDATE_ID" "$CANDIDATE_DIR" || return 1
   PROTOCOL="$(jq -r '.protocol // "vless"' "$CANDIDATE_DIR/candidate.json" 2>/dev/null)"
+  if [ "$CANDIDATE_ID" = "$ACTIVE_PROXY" ]; then
+    # A provider may move the selected rimeId to another endpoint. Only try
+    # that identity again if the refreshed outbound really changed.
+    if [ "$PROTOCOL" = hysteria2 ]; then
+      jq -e --slurpfile old "$LIVE_SB" '(.outbounds[] | select(.tag=="proxy")) !=
+        ($old[0].outbounds[] | select(.tag=="proxy"))' "$CANDIDATE_DIR/singbox.json" >/dev/null || return 1
+    else
+      jq -e --slurpfile old "$LIVE_DIR/04_outbounds.json" '(.outbounds[] | select(.tag=="vless-reality")) !=
+        ($old[0].outbounds[] | select(.tag=="vless-reality"))' "$CANDIDATE_DIR/outbounds.json" >/dev/null || return 1
+    fi
+  fi
   if [ "$PROTOCOL" = "hysteria2" ]; then
     jq '.inbounds = [.inbounds[] | select(.type == "mixed") | .listen = "127.0.0.1" | .listen_port = 62081]' \
       "$CANDIDATE_DIR/singbox.json" > "$CANDIDATE_DIR/singbox-test.json" || return 1
     /opt/sbin/sing-box check -c "$CANDIDATE_DIR/singbox-test.json" >/dev/null 2>&1 || return 1
-    /opt/sbin/sing-box run -c "$CANDIDATE_DIR/singbox-test.json" >"$CANDIDATE_DIR/test.log" 2>&1 &
+    /opt/sbin/sing-box run -c "$CANDIDATE_DIR/singbox-test.json" >/dev/null 2>&1 &
     TEST_PID=$!
     TEST_PORT=62081
   else
@@ -91,8 +103,8 @@ test_candidate() (
     printf '%s\n' '{"inbounds":[{"tag":"socks-in","listen":"127.0.0.1","port":62080,"protocol":"socks","settings":{"auth":"noauth","udp":true}}]}' > "$CANDIDATE_DIR/xray/03_inbounds.json"
     cp "$CANDIDATE_DIR/outbounds.json" "$CANDIDATE_DIR/xray/04_outbounds.json"
     cp "$CANDIDATE_DIR/routing.json" "$CANDIDATE_DIR/xray/05_routing.json"
-    XRAY_LOCATION_ASSET=/opt/etc/xray/dat /opt/sbin/xray run -test -confdir "$CANDIDATE_DIR/xray" >/dev/null 2>&1 || return 1
-    XRAY_LOCATION_ASSET=/opt/etc/xray/dat /opt/sbin/xray run -confdir "$CANDIDATE_DIR/xray" >"$CANDIDATE_DIR/test.log" 2>&1 &
+    XRAY_LOCATION_ASSET=/opt/etc/xray/dat "$XRAY_BIN" run -test -confdir "$CANDIDATE_DIR/xray" >/dev/null 2>&1 || return 1
+    XRAY_LOCATION_ASSET=/opt/etc/xray/dat "$XRAY_BIN" run -confdir "$CANDIDATE_DIR/xray" >/dev/null 2>&1 &
     TEST_PID=$!
     TEST_PORT=62080
   fi
@@ -157,7 +169,7 @@ restart_switch_xray() {
   rm -f /opt/var/run/xray-ui.pid /opt/var/run/xray.pid
   XRAY_LOCATION_ASSET=/opt/etc/xray/dat XRAY_LOCATION_CONFDIR="$LIVE_DIR" \
     /opt/sbin/start-stop-daemon -S -b -m -p /opt/var/run/xray-ui.pid \
-    -x /opt/sbin/xray -- run >/dev/null 2>&1
+    -x "$XRAY_BIN" -- run >/dev/null 2>&1
 }
 
 restart_switch_stack() {
@@ -225,7 +237,7 @@ apply_candidate() {
     log "subscription_failover prepare_failed profile=$PROFILE_ID"
     return 1
   fi
-  if ! XRAY_LOCATION_ASSET=/opt/etc/xray/dat /opt/sbin/xray run -test -confdir "$SWITCH_CONFIG" >/dev/null 2>&1 ||
+  if ! XRAY_LOCATION_ASSET=/opt/etc/xray/dat "$XRAY_BIN" run -test -confdir "$SWITCH_CONFIG" >/dev/null 2>&1 ||
      ! /opt/sbin/sing-box check -c "$CANDIDATE_DIR/singbox.json" >/dev/null 2>&1; then
     log "subscription_failover config_invalid profile=$PROFILE_ID"
     return 1
@@ -366,9 +378,10 @@ if [ -n "$JOBS" ]; then printf '%s\n' "$JOBS"; fi | while IFS="$(printf '\t')" r
       '{profileId:$profileId,subId:$subId,now:$now,ok:false,error:("scheduled fetch failed rc="+$rc)}' >> "$RESULTS"
     continue
   fi
-  BODY_B64="$(/opt/bin/base64 -w 0 < "$BODY" 2>/dev/null || /opt/bin/base64 < "$BODY" | tr -d '\r\n ')"
-  jq -cn --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" --arg body "$BODY_B64" \
-    '{profileId:$profileId,subId:$subId,now:$now,ok:true,bodyBase64:$body}' >> "$RESULTS"
+  # Avoid passing subscription credentials or >128 KiB in an argv element.
+  /opt/bin/base64 < "$BODY" | tr -d '\r\n ' |
+    jq -Rsc --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" \
+      '{profileId:$profileId,subId:$subId,now:$now,ok:true,bodyBase64:.}' >> "$RESULTS"
 done
 
 if [ -s "$RESULTS" ]; then
@@ -416,24 +429,30 @@ EOF
     fi
   fi
 
+  MASQUE=false
+  if jq -e 'any(.profiles[]?.proxies[]?; .config.protocol == "masque")' "$NEW_STATE" >/dev/null 2>&1 &&
+     xkeen_masque_supported; then MASQUE=true; fi
   LAST_CANDIDATE="$(cat "$FAILOVER_CURSOR" 2>/dev/null || true)"
-  CANDIDATES="$(jq -r --arg profile "$ACTIVE_PROFILE" --arg sub "$FAILOVER_SUB" \
+  CANDIDATES="$(jq -r --argjson masque "$MASQUE" --arg profile "$ACTIVE_PROFILE" --arg sub "$FAILOVER_SUB" \
     --arg active "$ACTIVE_PROXY" --arg last "$LAST_CANDIDATE" '
     [.profiles[]? | select(.id == $profile) | .proxies[]?
-    | select(.source == $sub and .id != $active and (.stale // false) == false) | .id][:4]
+    | select(.source == $sub and (.stale // false) == false)
+    | select($masque or .config.protocol != "masque")
+    | select(.id != $active or .config.rimeId != null) | .id]
+    | (map(select(. == $active)) + map(select(. != $active)))
     | ((index($last) // -1) + 1) as $start
-    | (.[$start:] + .[:$start])[]
+    | (.[$start:] + .[:$start])[:4][]
   ' "$NEW_STATE" 2>/dev/null)"
 
   for candidate in $CANDIDATES; do
     case "$candidate" in ''|*[!a-zA-Z0-9_-]*) continue ;; esac
+    printf '%s\n' "$candidate" > "$FAILOVER_CURSOR"
     if ! test_candidate "$candidate" 2>/dev/null; then
       log "subscription_failover isolated_probe_failed profile=$ACTIVE_PROFILE"
       continue
     fi
     dir="$WORK_DIR/candidate-$candidate"
     if ! acquire_current_runtime || [ "$(xray_redirect_pid)" != "$initial_pid" ]; then return 1; fi
-    printf '%s\n' "$candidate" > "$FAILOVER_CURSOR"
     # One live attempt per round. A rollback must not trigger another restart.
     if apply_candidate "$ACTIVE_PROFILE" "$FAILOVER_SUB" "$ACTIVE_PROXY" "$ACTIVE_STALE" "$candidate" "$dir"; then
       save_probe_state "$ACTIVE_PROFILE:$candidate" "$(date +%s)" 0

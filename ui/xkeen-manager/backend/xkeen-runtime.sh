@@ -6,6 +6,16 @@
 
 PATH="/opt/bin:/opt/sbin:/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 
+# The private core exists only after an explicit, verified installation.
+XRAY_BIN=/opt/sbin/xray
+[ ! -x /opt/libexec/antigoblin/xray ] || XRAY_BIN=/opt/libexec/antigoblin/xray
+
+xkeen_masque_supported() {
+  # Probe the actual parser, including vendor builds with backports.
+  printf '%s\n' '{"outbounds":[{"protocol":"masque","settings":{"address":"example.org","port":443},"streamSettings":{"network":"masque","security":"tls","tlsSettings":{"serverName":"example.org","alpn":["h2"]},"masqueSettings":{}}}]}' |
+    "$XRAY_BIN" run -test -c stdin: >/dev/null 2>&1
+}
+
 : "${STATE_PATH:=/opt/share/xkeen-manager/xkeen-ui-state.json}"
 : "${RUNTIME_DIR:=/opt/share/xkeen-manager/runtime}"
 : "${XKEEN_BYPASS_SET:=xkeen_bypass}"
@@ -876,22 +886,22 @@ xkeen_block_ipv6_forward() {
   ip6tables -I FORWARD -m connmark --mark "0x$XKEEN_MARK" -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null || true
 }
 
-# Detects the router's LAN IPv4 address dynamically.
-# Excludes:
-#   - lo (loopback)
-#   - the WAN interface itself (the one holding the default route). This is
-#     critical in double-NAT setups: if the Keenetic sits behind another
-#     router (WAN IP is RFC1918 like 192.168.1.102), that address is on the
-#     wrong side of the router and would be unreachable from LAN clients.
-#   - VPN / tunnel interfaces (wg*/tun*/ppp*/tap*/ovpn*/nwg*)
-# Returns the first surviving RFC1918 address. Bridge-preferring (br*) is
-# not enforced: some Keenetic builds surface the LAN as a non-bridge iface.
+# Prefer the address of the local CGI socket when it belongs to an eligible
+# LAN interface. Otherwise prefer the home bridge, then a non-bridge LAN.
+# Private IPv4 addresses on backup WANs are common with USB modems.
 xkeen_lan_ip() {
-  WAN_IF="$(ip -4 route show default 2>/dev/null | /opt/bin/awk '/^default/{
-    for (i=1; i<=NF; i++) if ($i == "dev") { print $(i+1); exit }
-  }')"
-
-  ip -4 addr show 2>/dev/null | /opt/bin/awk -v wan="$WAN_IF" '
+  {
+    ip -4 route show default 2>/dev/null || :
+    ip -4 addr show 2>/dev/null || :
+  } | /opt/bin/awk -v preferred="${1:-}" '
+    $1 == "default" || $1 == "nexthop" {
+      for (i=1; i<NF; i++) if ($i == "dev") {
+        dev=$(i+1)
+        sub(/@.*/, "", dev)
+        wan[dev]=1
+      }
+      next
+    }
     /^[0-9]+:[[:space:]]/ {
       iface=$2
       sub(/:$/, "", iface)
@@ -899,16 +909,21 @@ xkeen_lan_ip() {
       next
     }
     /^[[:space:]]*inet / {
-      if (iface == "lo") next
-      if (wan != "" && iface == wan) next
+      if (iface == "" || iface == "lo" || (iface in wan)) next
       if (iface ~ /^(wg|tun|ppp|tap|ovpn|nwg)/) next
       split($2, a, "/")
       addr = a[1]
       if (addr ~ /^192\.168\./ || addr ~ /^10\./ \
           || addr ~ /^172\.(1[6-9]|2[0-9]|3[0-1])\./) {
-        print addr
-        exit
+        if (!first) first = addr
+        if (!home && tolower(iface) ~ /^(br0|bridge0)$/) home = addr
+        if (addr == preferred) local_ip = addr
       }
+    }
+    END {
+      if (local_ip) print local_ip
+      else if (home) print home
+      else if (first) print first
     }
   '
 }

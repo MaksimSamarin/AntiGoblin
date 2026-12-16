@@ -11,11 +11,12 @@ const button = {}, version = {}, layout = {};
 const progressIds = ["appUpdateProgress", "appUpdateProgressTitle", "appUpdateProgressDetail", "appUpdateProgressSteps", ...[0,1,2,3].map(i => `appUpdateStep${i}`)];
 const progress = Object.fromEntries(progressIds.map(id => [id, { dataset: {}, attrs: {}, setAttribute(k,v) { this.attrs[k]=v; }, removeAttribute(k) { delete this.attrs[k]; } }]));
 const controls = { saveApplyBtn: {}, repairRuntimeBtn: {}, importStateBtn: {} };
+let question;
 let responses = [], requests = [], toasts = [], timers = [], confirmed = false, reloads = 0;
 const ctx = { currentLang: "ru", currentApplyStep: "", appUpdateActive: false, appUpdateTimer: null,
   appUpdatePollingSince: 0, appUpdatePhase: "starting", Date, AUTH_LOGIN_HINT: "login", els: controls,
   document: { getElementById: (id) => id === "updateAppBtn" ? button : id === "appVersion" ? version : progress[id], querySelector: () => layout },
-  window: { confirm: () => confirmed }, location: { reload: () => reloads++ },
+  window: { confirm: value => { question = value; return confirmed; } }, location: { reload: () => reloads++ },
   fetchWithTimeout: async (url, options) => { requests.push({ url, options }); const value = responses.shift(); if (value instanceof Error) throw value; return value; },
   parseResponseOrThrow: async (value) => value, isAuthError: () => false,
   showAuthOverlay: () => {}, showToast: (text, options) => toasts.push({ text, options }),
@@ -29,6 +30,9 @@ const idle = { currentVersion: "1.3.2", latestVersion: "1.3.2", running: false, 
   assert(progress.appUpdateProgress.hidden, "idle checks do not leave a progress panel behind");
   responses = [{ ...idle, latestVersion: "1.3.3", updateAvailable: true }]; await ctx.updateApplication();
   assert.equal(requests.length, 2, "cancelling confirmation must not start an update");
+  assert(question.includes("Xray"));
+  responses = [{ ...idle, updateAvailable: true, coreOnly: true }]; await ctx.updateApplication();
+  assert(question.startsWith("Обновить Xray"));
   confirmed = true;
   responses = [{ ...idle, latestVersion: "1.3.3", updateAvailable: true }, { ...idle, running: true, phase: "installing" }];
   await ctx.updateApplication();
@@ -39,6 +43,9 @@ const idle = { currentVersion: "1.3.2", latestVersion: "1.3.2", running: false, 
   assert.equal(progress.appUpdateStep2.attrs["aria-current"], "step");
   ctx.showAppUpdateState({ ...idle, running: true, phase: "downloading" });
   assert(progress.appUpdateProgressTitle.textContent.includes("Скачиваем"));
+  ctx.showAppUpdateState({ ...idle, running: true, phase: "core" });
+  assert(progress.appUpdateProgressTitle.textContent.includes("Xray"));
+  ctx.showAppUpdateState({ ...idle, running: true, phase: "downloading" });
   responses = [new Error("connection reset during uhttpd restart")]; await ctx.pollAppUpdate();
   assert.equal(timers.at(-1).delay, 3000); assert.equal(reloads, 0);
   assert(progress.appUpdateProgressTitle.textContent.includes("Переподключаемся"));

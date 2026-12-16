@@ -80,6 +80,7 @@ read_body() {
     printf '{"ok":false,"error":"body too large (%s > %s bytes)"}\n' "$DECLARED" "$MAX_BODY"
     exit 0
   fi
+  umask 077
   head -c "$MAX_BODY" > "$TMP_BODY"
 }
 
@@ -105,13 +106,14 @@ strip_host_port() {
 # Resolution order:
 #   1. ROUTER_AUTH_HOST in /opt/etc/antigoblin.conf (operator override,
 #      hostname or bracketed IPv6; awk-validated, no `source`).
-#   2. xkeen_lan_ip — LAN-side address of this Keenetic (already excludes
-#      the WAN interface in double-NAT setups).
-#   3. Hard fallback 192.168.1.1 (Keenetic factory default).
+#   2. uhttpd's local SERVER_ADDR, only if it is a LAN address on this router.
+#   3. The home bridge or another LAN address. Never guess an address that
+#      could belong to an upstream modem when no LAN address was found.
 router_auth_endpoint() {
   if [ -f /opt/etc/antigoblin.conf ]; then
     OVERRIDE="$(/opt/bin/awk -F= '
-      $1 == "ROUTER_AUTH_HOST" && $2 ~ /^[A-Za-z0-9._:\[\]-]+$/ {
+      { sub(/\r$/, "") }
+      NF == 2 && $1 == "ROUTER_AUTH_HOST" && $2 ~ /^[A-Za-z0-9._:\[\]-]+$/ {
         print $2; exit
       }
     ' /opt/etc/antigoblin.conf 2>/dev/null)"
@@ -120,12 +122,7 @@ router_auth_endpoint() {
       return 0
     fi
   fi
-  LAN="$(xkeen_lan_ip 2>/dev/null)"
-  if [ -n "$LAN" ]; then
-    printf '%s' "$LAN"
-    return 0
-  fi
-  printf '%s' "192.168.1.1"
+  xkeen_lan_ip "${SERVER_ADDR:-}" 2>/dev/null
 }
 
 # Cross-process apply lock shared with selfheal. Uses xkeen_lock_acquire
@@ -208,7 +205,7 @@ restart_xray() {
 
 validate_confdir() {
   XRAY_LOCATION_ASSET=/opt/etc/xray/dat \
-    /opt/sbin/xray run -test -confdir /opt/etc/xray/configs >/dev/null 2>&1
+    "$XRAY_BIN" run -test -confdir /opt/etc/xray/configs >/dev/null 2>&1
 }
 
 get_xray_pid() {
@@ -408,14 +405,14 @@ emit_health() {
   VPN_FIN_WAIT=0
   VPN_ORPHAN_FIN=0
   VPN_TOTAL=0
-  if [ -f "$STATE_PATH" ] && command -v /opt/bin/jq >/dev/null 2>&1; then
-    VPN_PROTOCOL="$(/opt/bin/jq -r '
-      (.activeProfileId // "") as $profile_id
-      | .profiles[]? | select(.id == $profile_id)
-      | (.activeProxyId // "") as $proxy_id
-      | .proxies[]? | select(.id == $proxy_id)
-      | .config.protocol // ""
-    ' "$STATE_PATH" 2>/dev/null | head -1)"
+  # Read applied files, not the potentially unapplied editor selection.
+  VPN_ALPN=""
+  VPN_DOWNLOAD=""
+  if [ -f "$OUTBOUNDS_PATH" ]; then
+    VPN_PROTOCOL="$(jq -r '.outbounds[]?|select(.tag=="vless-reality")|.protocol // ""' "$OUTBOUNDS_PATH" 2>/dev/null | head -1)"
+    if [ "$VPN_PROTOCOL" = socks ] && jq -e 'any(.outbounds[]?; .type=="hysteria2" and .tag=="proxy")' /opt/etc/sing-box/xkeen.json >/dev/null 2>&1; then
+      VPN_PROTOCOL=hysteria2
+    fi
   fi
 
   if [ "$VPN_PROTOCOL" = "hysteria2" ] || [ "$VPN_PROTOCOL" = "hy2" ]; then
@@ -428,9 +425,12 @@ emit_health() {
       VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="proxy" and .type=="hysteria2")|.server_port // 0' /opt/etc/sing-box/xkeen.json 2>/dev/null | head -1)"
     fi
   elif [ -f /opt/etc/xray/configs/04_outbounds.json ] && command -v /opt/bin/jq >/dev/null 2>&1; then
-    [ -n "$VPN_PROTOCOL" ] || VPN_PROTOCOL="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.protocol // ""' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
-    VPN_HOST="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].address // ""' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
-    VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].port // 0' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
+    VPN_ALPN="$(jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.tlsSettings.alpn[0] // ""' "$OUTBOUNDS_PATH" 2>/dev/null)"
+    VPN_DOWNLOAD="$(jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.xhttpSettings.extra.downloadSettings
+      | select(.address != null) | "↓ " + .address + ":" + (.port|tostring) + " " + .tlsSettings.alpn[0]' "$OUTBOUNDS_PATH" 2>/dev/null)"
+    [ "$VPN_ALPN" != h3 ] || VPN_TRANSPORT=udp
+    VPN_HOST="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].address // .settings.address // ""' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
+    VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].port // .settings.port // 0' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
   fi
   case "$VPN_PORT" in ''|*[!0-9]*) VPN_PORT=0 ;; esac
   if [ -n "$VPN_HOST" ] && [ "$VPN_PORT" -gt 0 ]; then
@@ -444,8 +444,8 @@ emit_health() {
     # Match PID/xray exactly on the last netstat field — grep "$PID/xray"
     # would substring-match e.g. 4567/xray inside 14567/xray-something,
     # inflating counts once a similar PID appears on another socket.
-    SOCK_LINES="$(netstat -anp 2>/dev/null | /opt/bin/awk -v pid="$VPN_PROCESS_PID" -v process="$VPN_PROCESS_NAME" -v ep="${VPN_IP}:${VPN_PORT}" '
-      $NF == pid "/" process && ($4 == ep || $5 == ep) { print }
+    SOCK_LINES="$(netstat -anp 2>/dev/null | /opt/bin/awk -v pid="$VPN_PROCESS_PID" -v process="$VPN_PROCESS_NAME" -v net="$VPN_TRANSPORT" -v ep="${VPN_IP}:${VPN_PORT}" '
+      index($1, net) == 1 && $NF == pid "/" process && ($4 == ep || $5 == ep) { print }
     ')"
     VPN_TOTAL="$(printf '%s\n' "$SOCK_LINES" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
     VPN_ESTABLISHED="$(printf '%s\n' "$SOCK_LINES" | grep -c 'ESTABLISHED' || true)"
@@ -455,6 +455,7 @@ emit_health() {
       END { print c+0 }
     ')"
   fi
+  [ "$VPN_TRANSPORT" != udp ] || VPN_ORPHAN_FIN=0
   case "$VPN_ESTABLISHED" in ''|*[!0-9]*) VPN_ESTABLISHED=0 ;; esac
   case "$VPN_FIN_WAIT"    in ''|*[!0-9]*) VPN_FIN_WAIT=0 ;; esac
   case "$VPN_ORPHAN_FIN"  in ''|*[!0-9]*) VPN_ORPHAN_FIN=0 ;; esac
@@ -483,11 +484,14 @@ emit_health() {
     if [ "$CT_PCT" -ge 85 ] && [ "$HEALTH_STATUS" = "ok" ]; then HEALTH_STATUS="conntrack_warn"; fi
   fi
 
+  MASQUE=false
+  xkeen_masque_supported && MASQUE=true
   XRAY_RUN=$([ -n "$XRAY_PID" ] && printf 'true' || printf 'false')
   SB_RUN=$([ -n "$SB_PID" ] && printf 'true' || printf 'false')
   SH_RUN=$([ -n "$SELFHEAL_PID" ] && printf 'true' || printf 'false')
 
   PAYLOAD="$(/opt/bin/jq -n \
+    --argjson masque "$MASQUE" --arg alpn "$VPN_ALPN" --arg download "$VPN_DOWNLOAD" \
     --argjson xray_run "$XRAY_RUN" \
     --arg xray_pid "${XRAY_PID:-}" \
     --argjson xray_tcp "$XRAY_TCP_OK" \
@@ -520,7 +524,7 @@ emit_health() {
       ok: true,
       healthStatus: $health_status,
       services: {
-        xray:    { running: $xray_run, pid: $xray_pid, listenTcp: ($xray_tcp == 1), listenRelayUdp: ($xray_relay == 1) },
+        xray:    { masque: $masque, running: $xray_run, pid: $xray_pid, listenTcp: ($xray_tcp == 1), listenRelayUdp: ($xray_relay == 1) },
         singbox: { running: $sb_run, pid: $sb_pid, listenUdp: ($sb_listen == 1), listenQuicUdp: ($sb_quic_listen == 1) },
         selfheal:{ running: $sh_run, pid: $sh_pid }
       },
@@ -534,6 +538,7 @@ emit_health() {
       xrayFd: { count: $xray_fd, limit: $xray_fd_limit },
       conntrack: { count: $ct_count, max: $ct_max },
       vpnTunnel: {
+        alpn: $alpn, download: $download,
         host: $vpn_host,
         protocol: $vpn_protocol,
         transport: $vpn_transport,
@@ -595,7 +600,7 @@ emit_logs() {
 }
 
 emit_stack_info() {
-  XRAY_VER="$(/opt/sbin/xray version 2>/dev/null | head -n 1 | /opt/bin/awk '{print $2}')"
+  XRAY_VER="$("$XRAY_BIN" version 2>/dev/null | head -n 1 | /opt/bin/awk '{print $2}')"
   SB_VER="$(/opt/sbin/sing-box version 2>/dev/null | head -n 1 | /opt/bin/awk '{print $3}')"
   KERNEL="$(uname -r 2>/dev/null)"
   HOSTNAME_S="$(uname -n 2>/dev/null)"
@@ -607,9 +612,9 @@ emit_stack_info() {
   VPN_PORT=0
   VPN_SNI=""
   if [ -f "$OUTBOUNDS_FILE" ] && command -v /opt/bin/jq >/dev/null 2>&1; then
-    VPN_HOST="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].address // ""' "$OUTBOUNDS_FILE" 2>/dev/null)"
-    VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].port // 0' "$OUTBOUNDS_FILE" 2>/dev/null)"
-    VPN_SNI="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.realitySettings.serverName // ""' "$OUTBOUNDS_FILE" 2>/dev/null)"
+    VPN_HOST="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].address // .settings.address // ""' "$OUTBOUNDS_FILE" 2>/dev/null)"
+    VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].port // .settings.port // 0' "$OUTBOUNDS_FILE" 2>/dev/null)"
+    VPN_SNI="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.realitySettings.serverName // .streamSettings.tlsSettings.serverName // ""' "$OUTBOUNDS_FILE" 2>/dev/null)"
   fi
   case "$VPN_PORT" in ''|*[!0-9]*) VPN_PORT=0 ;; esac
   VPN_IP=""
@@ -933,8 +938,7 @@ fetch_subscription() {
   fi
 
   if [ "$RC" -ne 0 ] || [ ! -s "$TMP_FETCH" ]; then
-    ERR="$(tr -d '\r' < "$TMP_FETCH_ERR" 2>/dev/null | tr '\n' ' ' | sed 's/"/\\"/g' | cut -c1-200)"
-    json_err "fetch failed (rc=$RC, fetcher=$FETCHER): $ERR"
+    json_err "fetch failed (rc=$RC, fetcher=$FETCHER)"
     rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_FETCH_ERR"
     exit 0
   fi
@@ -1043,6 +1047,11 @@ auth_set_cookie_pair() {
 
 router_auth_login() {
   REQUEST_HOST="$(router_auth_endpoint)"
+  if [ -z "$REQUEST_HOST" ]; then
+    json_err "cannot detect router LAN address, check ROUTER_AUTH_HOST in /opt/etc/antigoblin.conf"
+    rm -f "$TMP_BODY" "$TMP_AUTH_HEADERS"
+    exit 0
+  fi
   REQUEST_UA="${HTTP_USER_AGENT:-xkeen-manager}"
 
   LOGIN_B64="$(json_field 'loginB64')"
@@ -1102,7 +1111,7 @@ router_auth_login() {
     [ -n "$CHALLENGE" ] || MISSING="${MISSING} challenge"
     [ -n "$SESSION_COOKIE" ] || MISSING="${MISSING} cookie-name"
     [ -n "$SESSION_ID" ] || MISSING="${MISSING} cookie-value"
-    json_err "failed to read router auth challenge (missing:${MISSING})"
+    json_err "failed to read router auth challenge (missing:${MISSING}), check ROUTER_AUTH_HOST in /opt/etc/antigoblin.conf"
     rm -f "$TMP_BODY" "$TMP_AUTH_HEADERS"
     exit 0
   fi
@@ -1157,7 +1166,7 @@ require_router_session() {
   REQUEST_COOKIE="${HTTP_COOKIE:-}"
   REQUEST_UA="${HTTP_USER_AGENT:-xkeen-manager}"
 
-  if [ -z "$REQUEST_COOKIE" ]; then
+  if [ -z "$REQUEST_HOST" ] || [ -z "$REQUEST_COOKIE" ]; then
     json_unauthorized
     exit 0
   fi
@@ -1316,7 +1325,6 @@ case "$REQUEST_METHOD" in
 
     if [ "$KIND" = "state" ]; then
       if ! /opt/bin/jq -e 'type == "object" and has("profiles")' "$TMP_BODY" >/dev/null 2>&1; then
-        cp "$TMP_BODY" /tmp/xkeen-routing-invalid.json 2>/dev/null || true
         json_err "invalid state payload (size=${BODY_SIZE:-0}, content_length=${CONTENT_LENGTH:-unset})"
         rm -f "$TMP_BODY"
         exit 0
@@ -1346,12 +1354,18 @@ case "$REQUEST_METHOD" in
 
     if [ "$KIND" = "outbounds" ]; then
       if ! /opt/bin/jq -e '.outbounds | type == "array" and (map(.tag) | index("vless-reality") != null)' "$TMP_BODY" >/dev/null 2>&1; then
-        cp "$TMP_BODY" /tmp/xkeen-outbounds-invalid.json 2>/dev/null || true
         json_err "invalid outbounds payload (size=${BODY_SIZE:-0}, content_length=${CONTENT_LENGTH:-unset})"
         rm -f "$TMP_BODY"
         exit 0
       fi
 
+      # Validate the candidate before replacing the working file. Old
+      # cores reject MASQUE even if a stale browser tries to apply it.
+      if ! XRAY_LOCATION_ASSET=/opt/etc/xray/dat "$XRAY_BIN" run -test -config "$TMP_BODY" >/dev/null 2>&1; then
+        json_err "outbound unsupported by installed Xray"
+        rm -f "$TMP_BODY"
+        exit 0
+      fi
       OUT_BAK="${OUTBOUNDS_PATH}.bak-ui-$(date +%Y%m%d-%H%M%S)"
       cp "$OUTBOUNDS_PATH" "$OUT_BAK" 2>/dev/null || true
       # Atomic same-FS stage + rename (see state branch above for rationale).
@@ -1369,6 +1383,20 @@ case "$REQUEST_METHOD" in
     fi
 
     if [ "$KIND" = "probe" ]; then
+      if jq -e '.tunnel != null' "$TMP_BODY" >/dev/null 2>&1; then
+        if ! jq -e --slurpfile live "$OUTBOUNDS_PATH" '.tunnel == ($live[0].outbounds[] | select(.tag=="vless-reality"))' "$TMP_BODY" >/dev/null 2>&1 ||
+           { jq -e '.hy2 != null' "$TMP_BODY" >/dev/null 2>&1 &&
+             ! jq -e --slurpfile live /opt/etc/sing-box/xkeen.json '.hy2 == ($live[0].outbounds[] | select(.tag=="proxy"))' "$TMP_BODY" >/dev/null 2>&1; }; then
+          json_err "apply this profile before testing the tunnel"
+        elif /opt/bin/curl --noproxy '' --socks5-hostname 127.0.0.1:61080 -fsS \
+             --connect-timeout 5 --max-time 10 https://www.youtube.com/generate_204 >/dev/null 2>&1; then
+          json_ok '{"ok":true,"tunnel":true}'
+        else
+          json_err "HTTPS via SOCKS failed"
+        fi
+        rm -f "$TMP_BODY"
+        exit 0
+      fi
       ADDRESS="$(sed -n 's/.*"address"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP_BODY" | head -n 1)"
       PORT="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$TMP_BODY" | head -n 1)"
       if [ -z "$ADDRESS" ] || [ -z "$PORT" ] || ! valid_probe_address "$ADDRESS" || ! valid_probe_port "$PORT"; then

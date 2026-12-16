@@ -6,7 +6,7 @@ const names = [
   "createDefaultProxyConfig", "normalizeProxyConfig", "parseVlessUri",
   "parseVmessUri", "parseHysteria2Uri", "parseSubscriptionUri",
   "parseSingboxSubscriptionOutbound", "parseXraySubscriptionOutbound",
-  "parseSubscriptionText"
+  "parseSubscriptionText", "validTransport", "validEndpoint", "transportKey", "parseMasqueUri"
 ];
 const extract = (name) => {
   const start = source.indexOf(`function ${name}(`);

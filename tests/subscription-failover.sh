@@ -26,6 +26,7 @@ JQ
 cat > "$APP/api/xkeen-runtime.sh" <<'RUNTIME'
 XKEEN_LOCK_DIR="$FIX/runtime.lock"
 XKEEN_REDIRECT_PORT=61219
+xkeen_masque_supported() { return 1; }
 xkeen_lock_acquire() { mkdir "$XKEEN_LOCK_DIR"; }
 xkeen_lock_release() { rmdir "$XKEEN_LOCK_DIR"; }
 xkeen_tproxy_ready() { [ -f "$FIX/udp" ]; }
@@ -54,6 +55,9 @@ test "$5" = "$FIX/opt/share/xkeen-manager/app.js" || test "$6" = "$FIX/opt/share
 test -d "$5" || exit 53
 printf '%s\n' "$4" >> "$FIX/isolated-checks"
 for file in outbounds routing singbox; do printf '%s\n' "$4" > "$5/$file.json"; done
+if [ "$4" = old ]; then
+  echo '{"outbounds":[{"tag":"vless-reality","settings":{"address":"moved.example"}}]}' > "$5/outbounds.json"
+fi
 echo '{"protocol":"vless"}' > "$5/candidate.json"
 QJS
 cat > "$FIX/opt/sbin/xray" <<'XRAY_BIN'
@@ -155,6 +159,25 @@ test "$(wc -l < "$FIX/probes")" -eq 1
 tick 10900
 test "$(wc -l < "$FIX/probes")" -eq 2
 no_restart
+
+# Same identity, new address: retry the updated config in isolation before
+# considering another variant. Keep the user's selected proxy id.
+reset_fixture
+jq '.profiles[0].proxies[0].config = {rimeId:"stable",protocol:"vless"}' "$STATE" > "$FIX/move.json"
+cp "$FIX/move.json" "$STATE"
+echo '{"outbounds":[{"tag":"vless-reality","settings":{"address":"before.example"}}]}' > "$XRAY/04_outbounds.json"
+three_failures
+test "$(cat "$FIX/isolated-checks")" = old
+grep -q 'moved.example' "$FIX/restarts"
+jq -e '.profiles[0].activeProxyId=="old"' "$STATE" >/dev/null
+
+# Unsupported entries cannot occupy the four isolated probe slots.
+reset_fixture
+jq '.profiles[0].proxies |= ([.[0]] + [range(5) | {id: ("mq"+tostring),source:"s",config:{protocol:"masque"}}] + .[1:])' "$STATE" > "$FIX/skip.json"
+cp "$FIX/skip.json" "$STATE"
+three_failures
+test "$(cat "$FIX/isolated-checks")" = a
+test "$(cat "$FIX/restarts")" = a
 
 # A transient probe failure recovers without a switch. Three failed ticks
 # at minute intervals allow a promotion.

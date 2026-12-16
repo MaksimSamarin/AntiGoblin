@@ -10,6 +10,7 @@ param(
   [string]$RemoteSysctlInit = "/opt/etc/init.d/S20antigoblin-sysctl",
   [string]$RemoteInitScript = "/opt/etc/init.d/S26antigoblin",
   [string]$RemoteCronScript = "/opt/etc/cron.1min/50-antigoblin-selfheal",
+  [string]$RemoteCoreUpdater = "/opt/sbin/antigoblin-xray",
   [string]$RemoteGeodataScript = "/opt/share/xkeen-manager/api/antigoblin-geodata.sh",
   [string]$RemoteGeodataWorker = "/opt/share/xkeen-manager/api/geodata.js",
   [string]$RemoteSubscriptionRefresh = "/opt/share/xkeen-manager/api/antigoblin-subscription-refresh.sh",
@@ -40,6 +41,7 @@ $localApi = Join-Path $repoRoot 'ui\xkeen-manager\backend\routing.cgi'
 $localSelfHeal = Join-Path $repoRoot 'ui\xkeen-manager\backend\xkeen-selfheal.sh'
 $localRuntime = Join-Path $repoRoot 'ui\xkeen-manager\backend\xkeen-runtime.sh'
 $localGeodataWorker = Join-Path $repoRoot 'ui\xkeen-manager\backend\geodata.js'
+$localCoreUpdater = Join-Path $repoRoot 'scripts\xkeen\antigoblin-xray.sh'
 $localGeodataScript = Join-Path $repoRoot 'scripts\xkeen\antigoblin-geodata.sh'
 $localAppUpdateScript = Join-Path $repoRoot 'scripts\xkeen\antigoblin-app-update.sh'
 $localSubscriptionWorker = Join-Path $repoRoot 'ui\xkeen-manager\backend\subscription-refresh.js'
@@ -112,6 +114,7 @@ if (-not (Test-Path $localRuntime)) {
 if (-not (Test-Path $localGeodataWorker)) {
   throw "Missing geodata worker: $localGeodataWorker"
 }
+if (-not (Test-Path $localCoreUpdater)) { throw "Missing core updater: $localCoreUpdater" }
 if (-not (Test-Path $localGeodataScript)) {
   throw "Missing geodata updater: $localGeodataScript"
 }
@@ -175,6 +178,7 @@ Send-RemoteFile -LocalPath $localSelfHeal -RemotePath "$RemoteApiDir/xkeen-selfh
 Send-RemoteFile -LocalPath $localRuntime -RemotePath "$RemoteApiDir/xkeen-runtime.sh"
 Send-RemoteFile -LocalPath $localAppUpdateScript -RemotePath "$RemoteApiDir/antigoblin-app-update.sh"
 Send-RemoteFile -LocalPath $localGeodataWorker -RemotePath $RemoteGeodataWorker -Mode '644'
+Send-RemoteFile -LocalPath $localCoreUpdater -RemotePath $RemoteCoreUpdater
 Send-RemoteFile -LocalPath $localGeodataScript -RemotePath $RemoteGeodataScript
 Send-RemoteFile -LocalPath $localSubscriptionWorker -RemotePath $RemoteSubscriptionWorker -Mode '644'
 Send-RemoteFile -LocalPath $localSubscriptionCandidate -RemotePath $RemoteSubscriptionCandidate -Mode '644'
@@ -267,4 +271,4 @@ if [ -f "$XRAY_INIT" ] && grep -qE 'ARGS="run -confdir /opt/etc/(xray|\$PROCS|xr
 fi
 '@
 Invoke-RouterCommand -Command $patchXrayInit
-Invoke-RouterCommand -Command "chmod 755 '$RemoteSelfhealLoop' '$RemoteSelfhealInit' '$RemoteSingboxInit' '$RemoteSysctlInit' '$RemoteInitScript' '$RemoteCronScript' '$RemoteGeodataScript' '$RemoteSubscriptionRefresh' '$RemoteUsbHook' '$RemoteNetfilterHook' && '$RemoteSysctlInit' start >/dev/null 2>&1 || true && '$RemoteSingboxInit' restart >/dev/null 2>&1 || true && '$RemoteSelfhealInit' restart >/dev/null 2>&1 || true && '$RemoteInitScript' restart >/dev/null 2>&1 || true"
+Invoke-RouterCommand -Command "chmod 755 '$RemoteSelfhealLoop' '$RemoteSelfhealInit' '$RemoteSingboxInit' '$RemoteSysctlInit' '$RemoteInitScript' '$RemoteCronScript' '$RemoteGeodataScript' '$RemoteCoreUpdater' '$RemoteSubscriptionRefresh' '$RemoteUsbHook' '$RemoteNetfilterHook' && '$RemoteSysctlInit' start >/dev/null 2>&1 || true && '$RemoteSingboxInit' restart >/dev/null 2>&1 || true && '$RemoteSelfhealInit' restart >/dev/null 2>&1 || true && '$RemoteInitScript' restart >/dev/null 2>&1 || true"

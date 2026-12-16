@@ -199,8 +199,16 @@ get_xray_remote_endpoint() {
   XRAY_REMOTE_IP=""
 
   if command -v jq >/dev/null 2>&1 && [ -f "$XRAY_CONF_DIR/04_outbounds.json" ]; then
-    XRAY_REMOTE_HOST="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .settings.vnext[0].address // empty' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null | head -n 1)"
-    XRAY_REMOTE_PORT="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .settings.vnext[0].port // 0' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null | head -n 1)"
+    # FIN_WAIT and TCP conntrack cleanup are meaningful only on the TCP leg.
+    XRAY_ALPN="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.tlsSettings.alpn[0] // ""' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
+    if [ "$XRAY_ALPN" = h3 ]; then
+      XRAY_REMOTE_HOST="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.xhttpSettings.extra.downloadSettings | select(.tlsSettings.alpn[0]=="h2") | .address // empty' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
+      XRAY_REMOTE_PORT="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.xhttpSettings.extra.downloadSettings.port // 0' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
+      [ -n "$XRAY_REMOTE_HOST" ] || XRAY_REMOTE_PORT=0
+    else
+      XRAY_REMOTE_HOST="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .settings.vnext[0].address // .settings.address // empty' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null | head -n 1)"
+      XRAY_REMOTE_PORT="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .settings.vnext[0].port // .settings.port // 0' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null | head -n 1)"
+    fi
   fi
 
   case "$XRAY_REMOTE_PORT" in
@@ -246,7 +254,7 @@ capture_xray_remote_socket_metrics() {
   # e.g. 4567/xray inside 14567/xray, and inflates counts when a similar
   # PID appears.
   SOCKET_LINES="$(netstat -anp 2>/dev/null | /opt/bin/awk -v pid="$XRAY_PID" -v port=":${XRAY_REMOTE_PORT}" '
-    $NF == pid "/xray" && (index($4, port) || index($5, port)) { print }
+    $1 ~ /^tcp/ && $NF == pid "/xray" && ($4 ~ (port "$") || $5 ~ (port "$")) { print }
   ')"
   [ -n "$SOCKET_LINES" ] || return 0
 

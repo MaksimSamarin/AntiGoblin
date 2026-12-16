@@ -30,42 +30,8 @@
   const parserEnd = appSource.indexOf("// Build xray outbound", parserStart);
   if (parserStart < 0 || parserEnd < 0) throw new Error("subscription parser block not found in app.js");
 
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  globalThis.atob = globalThis.atob || function (input) {
-    const value = String(input || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-    let bits = 0, bitCount = 0, output = "";
-    for (const char of value.replace(/=+$/, "")) {
-      const index = alphabet.indexOf(char);
-      if (index < 0) throw new Error("invalid base64");
-      bits = (bits << 6) | index;
-      bitCount += 6;
-      if (bitCount >= 8) {
-        bitCount -= 8;
-        output += String.fromCharCode((bits >> bitCount) & 255);
-      }
-    }
-    return output;
-  };
-  const decodeUtf8 = (binary) => {
-    let escaped = "";
-    for (let i = 0; i < binary.length; i++) escaped += `%${binary.charCodeAt(i).toString(16).padStart(2, "0")}`;
-    try { return decodeURIComponent(escaped); }
-    catch { return binary; }
-  };
   globalThis.eval(appSource.slice(parserStart, parserEnd));
 
-  const decodeBody = (encoded) => {
-    const body = decodeUtf8(atob(encoded));
-    const compact = body.replace(/\s+/g, "");
-    if (compact.length < 8 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return body;
-    try {
-      const decoded = decodeUtf8(atob(compact));
-      const trimmed = decoded.trim();
-      if (/^(?:[\[{]|vless:\/\/|vmess:\/\/|hysteria2:\/\/|hy2:\/\/)/i.test(trimmed)) return decoded;
-    } catch { /* raw body is the payload */ }
-    return body;
-  };
-  const keyOf = (config) => `${config.protocol || "vless"}:${config.address}:${config.port}/${config.uuid || config.password || ""}`;
   const stableId = (subId, key) => {
     let hash = 2166136261;
     for (let i = 0; i < key.length; i++) {
@@ -89,46 +55,22 @@
       failed++;
       continue;
     }
-    const parsed = parseSubscriptionText(decodeBody(job.bodyBase64));
+    const parsed = parseSubscriptionText(decodeSubscriptionBody(job.bodyBase64));
     if (!parsed.configs.length) {
-      sub.lastError = "scheduled refresh returned no recognised keys";
+      sub.lastError = parsed.invalidIdentity ? "invalid profile or duplicate rimeId" : "scheduled refresh returned no recognised keys";
       failed++;
       continue;
     }
 
-    const old = (profile.proxies || []).filter((item) => item.source === sub.id);
-    const oldByKey = new Map(old.map((item) => [keyOf(item.config), item]));
-    const activeOld = old.find((item) => item.id === profile.activeProxyId);
-    const next = [];
-    const seenKeys = new Set();
-    let added = 0, kept = 0;
-    for (const config of parsed.configs) {
-      const key = keyOf(config);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      const existing = oldByKey.get(key);
-      if (existing) {
-        next.push({ ...existing, name: config.name, config, stale: false });
-        oldByKey.delete(key);
-        kept++;
-      } else {
-        next.push({ id: stableId(sub.id, key), name: config.name, source: sub.id, config, stale: false });
-        added++;
-      }
-    }
-    const removed = Array.from(oldByKey.values()).filter((item) => item.id !== profile.activeProxyId);
-    const activeRemoved = activeOld && oldByKey.has(keyOf(activeOld.config));
-    if (activeRemoved) next.push({ ...activeOld, stale: true });
-    profile.proxies = [
-      ...(profile.proxies || []).filter((item) => item.source !== sub.id),
-      ...next
-    ];
+    const { added, kept, removed, activeRemoved } = mergeSubscription(
+      profile, sub.id, parsed.configs, key => stableId(sub.id, key)
+    );
     sub.lastFetched = job.now;
     sub.lastError = activeRemoved ? "active key disappeared upstream; kept last-known config" : null;
-    sub.lastRefreshStats = { added, kept, removed: removed.length };
+    sub.lastRefreshStats = { added, kept, removed };
     refreshed++;
     addedTotal += added;
-    removedTotal += removed.length;
+    removedTotal += removed;
   }
 
   writeText(outputPath, JSON.stringify(state, null, 2) + "\n");

@@ -2,6 +2,7 @@
 # Authenticated CGI calls this worker; all remote sources are fixed to this repo.
 PATH=/opt/bin:/opt/sbin:/sbin:/bin:/usr/sbin:/usr/bin
 ROOT=/opt/share/xkeen-manager
+CORE=/opt/sbin/antigoblin-xray
 DIR=/opt/var/run/antigoblin-app-update
 LOCK=/opt/var/run/antigoblin-app-update.lock
 API=https://api.github.com/repos/MaksimSamarin/AntiGoblin/releases/latest
@@ -29,11 +30,16 @@ running() {
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
   command="$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-  case "$command" in *antigoblin-app-update*|*worker.sh*worker*) return 0 ;; *) return 1 ;; esac
+  case "$command" in *antigoblin-xray*|*antigoblin-app-update*|*worker.sh*worker*) return 0 ;; *) return 1 ;; esac
 }
 write_status() {
   jq -cn --arg phase "$1" --arg message "${2:-}" --argjson updatedAt "$(date +%s)" \
     '{phase:$phase,message:$message,updatedAt:$updatedAt}' > "$DIR/status.new-$$" && mv "$DIR/status.new-$$" "$DIR/status.json"
+}
+# The installed release may still need the bundled Xray (USB install,
+# previous manual rollback). Do not run a binary/hash check on every poll.
+core_needed() {
+  [ -f "$CORE" ] && [ "$("$SHELL_BIN" "$CORE" plan 2>/dev/null)" = upgrade ]
 }
 status() {
   current="$(current_version)"
@@ -41,16 +47,21 @@ status() {
   valid_version "$latest" || latest=""
   available=false
   [ -n "$latest" ] && is_newer "$latest" "$current" && available=true
+  core_only=false
+  if [ "$MODE" = check ] && [ "$current" = "$latest" ] && core_needed; then
+    core_only=true
+    available=true
+  fi
   active=false
   running && active=true
   phase="$(jq -r '.phase // "idle"' "$DIR/status.json" 2>/dev/null || echo idle)"
   message="$(jq -r '.message // empty' "$DIR/status.json" 2>/dev/null || true)"
-  case "$phase" in starting|downloading|installing|verifying)
+  case "$phase" in starting|downloading|installing|core|verifying)
     if [ "$active" = false ]; then phase=failed; message='Update worker stopped; check the application and retry'; fi ;;
   esac
   jq -cn --arg currentVersion "$current" --arg latestVersion "$latest" \
-    --argjson updateAvailable "$available" --argjson running "$active" --arg phase "$phase" --arg message "$message" \
-    '{ok:true,currentVersion:$currentVersion,latestVersion:$latestVersion,updateAvailable:$updateAvailable,running:$running,phase:$phase,message:$message}'
+    --argjson coreOnly "$core_only" --argjson updateAvailable "$available" --argjson running "$active" --arg phase "$phase" --arg message "$message" \
+    '{ok:true,coreOnly:$coreOnly,currentVersion:$currentVersion,latestVersion:$latestVersion,updateAvailable:$updateAvailable,running:$running,phase:$phase,message:$message}'
 }
 check() {
   curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 25 --max-filesize 262144 \
@@ -67,6 +78,20 @@ check() {
   status
 }
 unlock() { rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null || true; }
+finish_update() {
+  # Last fallible step. The helper retains its own rollback copy until
+  # both new listeners and HTTP are verified. It inherits this worker's lock.
+  [ -f "$CORE" ] || { reason="Missing Xray update helper"; return 1; }
+  write_status core
+  reason="Xray update or verification failed"
+  "$SHELL_BIN" "$CORE" bundle "$port" > "$work/core-result" || return 1
+  result="$(cat "$work/core-result")"
+  success=1
+  write_status succeeded "$result"
+  rm -f "$work/source.tar.gz"
+  printf '%s\n' 'AntiGoblin update completed'
+}
+
 launch_worker() {
   # Base Entware need not provide nohup. Ignored SIGHUP survives exec,
   # while all standard streams are detached from the CGI request here.
@@ -91,7 +116,10 @@ start() {
   echo $$ > "$LOCK/pid"
   if ! check >/dev/null; then unlock; return 1; fi
   target="$(jq -r '.version' "$DIR/latest.json")"
-  if ! is_newer "$target" "$(current_version)"; then unlock; status; return 0; fi
+  installed="$(current_version)"
+  if ! is_newer "$target" "$installed"; then
+    if [ "$target" != "$installed" ] || ! core_needed; then unlock; status; return 0; fi
+  fi
   for old in "$DIR"/job-*; do
     [ ! -d "$old" ] || rm -rf "$old"
   done
@@ -119,7 +147,7 @@ worker_cleanup() {
     if [ "$install_started" = 1 ]; then
       if tar -xzf "$work/backup.tar.gz" -C /opt; then
         restart_owned_services
-        reason='Installation failed; previous application and configuration restored'
+        reason="$reason. Previous AntiGoblin files and configuration restored"
       else
         reason='Installation failed; restoration needs manual attention'
       fi
@@ -137,9 +165,15 @@ worker() {
   success=0; install_started=0; reason='Source download or validation failed'
   trap worker_cleanup EXIT
   trap 'exit 1' INT TERM
+  port="$(sed -n 's/^PORT=//p' /opt/etc/antigoblin.conf 2>/dev/null | head -n 1)"
+  case "$port" in ''|*[!0-9]*) port=8899 ;; esac
   available="$(df -Pk "$DIR" | awk 'NR==2{print $4}')"
   case "$available" in ''|*[!0-9]*) return 1 ;; esac
   [ "$available" -ge 262144 ] || { reason='At least 256 MiB free space is required'; return 1; }
+  if [ "$(current_version)" = "$target" ]; then
+    finish_update
+    return $?
+  fi
   write_status downloading
   curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 --max-filesize 67108864 \
     -A 'AntiGoblin-updater/1.0' -o "$work/source.tar.gz" \
@@ -153,28 +187,24 @@ worker() {
   [ "$(tr -d '\r' < "$src/ui/xkeen-manager/VERSION")" = "$target" ] || return 1
   # Snapshot only application-owned files; never touch unrelated server/router data.
   : > "$work/backup-files"
-  for path in share/xkeen-manager etc/xray/configs etc/sing-box/xkeen.json etc/antigoblin.conf etc/antigoblin-device-policy.json \
+  for path in sbin/antigoblin-xray share/xkeen-manager etc/xray/configs etc/sing-box/xkeen.json etc/antigoblin.conf etc/antigoblin-device-policy.json \
     etc/init.d/S20antigoblin-sysctl etc/init.d/S24antigoblin-singbox etc/init.d/S24xray \
     etc/init.d/S25antigoblin-selfheal etc/init.d/S26antigoblin etc/cron.1min/50-antigoblin-selfheal \
     etc/ndm/netfilter.d/50-antigoblin.sh etc/ndm/usb.d/50-antigoblin.sh; do
     [ ! -e "/opt/$path" ] || printf '%s\n' "$path" >> "$work/backup-files"
   done
   tar -czf "$work/backup.tar.gz" -C /opt -T "$work/backup-files" || return 1
-  port="$(sed -n 's/^PORT=//p' /opt/etc/antigoblin.conf 2>/dev/null | head -n 1)"
-  case "$port" in ''|*[!0-9]*) port=8899 ;; esac
   write_status installing
+  reason="AntiGoblin installation failed"
   install_started=1
   [ ! -x /opt/etc/init.d/S25antigoblin-selfheal ] || /opt/etc/init.d/S25antigoblin-selfheal stop >/dev/null 2>&1 || true
   # Offline staged mode pins the complete source tree to the checked release.
-  ANTIGOBLIN_SRC_DIR="$src" ANTIGOBLIN_FORCE=0 ANTIGOBLIN_UI_PORT="$port" \
+  ANTIGOBLIN_CORE_BY_WORKER=1 ANTIGOBLIN_SRC_DIR="$src" ANTIGOBLIN_FORCE=0 ANTIGOBLIN_UI_PORT="$port" \
     ANTIGOBLIN_WORK_DIR="$work/install-work" "$SHELL_BIN" "$src/install.sh" || return 1
-  write_status verifying
+  reason="AntiGoblin version or panel verification failed"
   [ "$(current_version)" = "$target" ] || return 1
   curl --noproxy '*' -fsS --connect-timeout 3 --max-time 10 "http://127.0.0.1:$port/" >/dev/null || return 1
-  success=1
-  write_status succeeded
-  rm -f "$work/source.tar.gz"
-  printf '%s\n' 'Application update completed'
+  finish_update
 }
 
 case "$MODE" in
