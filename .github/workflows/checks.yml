@@ -31,6 +31,8 @@ jobs:
             bash "tests/$test.sh"
           done
           bash -n scripts/xkeen/build-usb-installer.sh
+      - name: Subscription device ID over local HTTPS
+        run: python tests/subscription-hwid.py
       - name: SSH upload regressions
         run: python tests/router-ssh-upload.py
       - name: Device policy transactions

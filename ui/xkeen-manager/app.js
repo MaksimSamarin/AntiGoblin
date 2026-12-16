@@ -1,5 +1,5 @@
 const STORAGE_KEY = "xkeen-manager-state-v7";
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.5.2";
 let appliedStateSnapshot = null;
 let currentApplyStep = "";
 let appUpdateTimer = null;
@@ -493,6 +493,12 @@ const LOCALES = {
     subKeysNoneAddFirst: "\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0434\u043e\u0431\u0430\u0432\u044c \u0445\u043e\u0442\u044f \u0431\u044b \u043e\u0434\u0438\u043d \u043a\u043b\u044e\u0447.",
     keysPluralForms: { one: "\u043a\u043b\u044e\u0447", few: "\u043a\u043b\u044e\u0447\u0430", many: "\u043a\u043b\u044e\u0447\u0435\u0439", other: "\u043a\u043b\u044e\u0447\u0435\u0439" },
     subRefreshBtn: "\u21bb \u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c",
+    subHwid: "Отправлять ID роутера (X-HWID)",
+    subHwidHint: "Провайдер может засчитать роутер как отдельное устройство. Используйте прямой HTTPS-адрес подписки.",
+    subHwidSave: "Для автообновления нажмите «Сохранить» в дополнительных настройках профиля.",
+    subHwidShow: "Показать ID",
+    subHwidHide: "Скрыть ID",
+    subHwidError: "Не удалось получить ID роутера.",
     subAutoRefresh: "\u0410\u0432\u0442\u043e\u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435, 6 \u0447",
     subAutoFailover: "\u0421\u043c\u0435\u043d\u0438\u0442\u044c, \u0435\u0441\u043b\u0438 \u0441\u0435\u0440\u0432\u0435\u0440 \u043f\u0440\u043e\u043f\u0430\u043b / \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442",
     subAutoRefreshEnabled: "\u0410\u0432\u0442\u043e\u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e. \u041d\u0430\u0436\u043c\u0438 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c\u00bb, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u0434\u0430\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0443 \u0440\u043e\u0443\u0442\u0435\u0440\u0443.",
@@ -743,6 +749,12 @@ const LOCALES = {
     subKeysNoneAddFirst: "Add at least one key first.",
     keysPluralForms: { one: "key", other: "keys" },
     subRefreshBtn: "↻ Refresh",
+    subHwid: "Send router ID (X-HWID)",
+    subHwidHint: "The provider may count the router as a separate device. Use the direct HTTPS subscription URL.",
+    subHwidSave: "For scheduled refresh, click Save in Additional profile settings.",
+    subHwidShow: "Show ID",
+    subHwidHide: "Hide ID",
+    subHwidError: "Could not read the router ID.",
     subAutoRefresh: "Auto-refresh, 6h",
     subAutoFailover: "Switch if server disappears / fails",
     subAutoRefreshEnabled: "Auto-refresh enabled. Click Save to persist the setting on the router.",
@@ -972,6 +984,7 @@ const els = {
   subscriptionForm: document.getElementById("subscriptionForm"),
   newSubscriptionName: document.getElementById("newSubscriptionName"),
   newSubscriptionUrl: document.getElementById("newSubscriptionUrl"),
+  newSubscriptionHwid: document.getElementById("newSubscriptionHwid"),
   subscriptionFormStatus: document.getElementById("subscriptionFormStatus"),
   saveSubscriptionBtn: document.getElementById("saveSubscriptionBtn"),
   cancelSubscriptionBtn: document.getElementById("cancelSubscriptionBtn"),
@@ -1343,7 +1356,14 @@ function bindTopLevel() {
     els.saveSubscriptionBtn.addEventListener("click", () => saveSubscription());
   }
 
+  els.newSubscriptionHwid?.addEventListener("click", handleHwidClick);
+  els.newSubscriptionHwid?.addEventListener("change", (event) => {
+    if (!event.target.checked) {
+      els.newSubscriptionHwid.innerHTML = subscriptionHwidControl("", false);
+    }
+  });
   if (els.subscriptionsList) {
+    els.subscriptionsList.addEventListener("click", handleHwidClick);
     els.subscriptionsList.addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-act]");
       if (!btn) return;
@@ -1356,6 +1376,17 @@ function bindTopLevel() {
       }
     });
     els.subscriptionsList.addEventListener("change", (event) => {
+      const hwid = event.target.closest('input[data-act="toggle-hwid"]');
+      if (hwid) {
+        const profile = getActiveProfile();
+        const sub = profile?.subscriptions?.find(item => item.id === hwid.dataset.id);
+        if (!sub || refreshingSubs.has(sub.id)) return;
+        sub.sendHwid = hwid.checked;
+        persistState();
+        renderSubscriptionsList(profile);
+        showToast(T.subHwidSave, { kind: "info", ttl: 5000 });
+        return;
+      }
       const refreshToggle = event.target.closest('input[data-act="toggle-auto-refresh"]');
       if (refreshToggle) {
         toggleSubscriptionAutoRefresh(refreshToggle.dataset.id, refreshToggle.checked);
@@ -1562,6 +1593,10 @@ function bindTopLevel() {
     if (!file) return;
     const text = await file.text();
     state = normalizeState(JSON.parse(text));
+    // Imported files cannot opt a router into sharing its identity.
+    for (const profile of state.profiles) {
+      for (const sub of profile.subscriptions || []) sub.sendHwid = false;
+    }
     pushDebug(`imported state: profiles=${state.profiles.length}, activeGroups=${getActiveProfile()?.groups?.length ?? 0}`);
     persistAndRender();
     event.target.value = "";
@@ -3086,6 +3121,50 @@ function renderProxiesPanel(profile) {
   renderActiveProxyList(profile);
 }
 
+function subscriptionHwidControl(id, checked, disabled = false) {
+  return `<div class="subscription-hwid">
+    <label class="subscription-auto-toggle">
+      <input type="checkbox" data-act="toggle-hwid" data-id="${escapeHtml(id)}"${checked ? " checked" : ""}${disabled ? " disabled" : ""}>
+      <span>${escapeHtml(T.subHwid)}</span>
+    </label>
+    <div class="hwid-info">
+      <span>${escapeHtml(T.subHwidHint)}</span>
+      <button type="button" class="hwid-show">${escapeHtml(T.subHwidShow)}</button>
+      <code hidden></code>
+    </div>
+  </div>`;
+}
+
+async function handleHwidClick(event) {
+  const button = event.target.closest("button.hwid-show");
+  if (!button || button.disabled) return;
+  const code = button.parentElement.querySelector("code");
+  const hide = () => {
+    code.hidden = true;
+    code.textContent = "";
+    button.textContent = T.subHwidShow;
+  };
+  clearTimeout(button.hideTimer);
+  if (!code.hidden) return hide();
+  button.disabled = true;
+  try {
+    const response = await fetchWithTimeout("/api/routing.cgi?kind=subscription-hwid", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+    });
+    const data = await parseResponseOrThrow(response);
+    if (!data.hwid) throw new Error(T.subHwidError);
+    if (!button.isConnected) return;
+    code.textContent = data.hwid;
+    code.hidden = false;
+    button.textContent = T.subHwidHide;
+    button.hideTimer = setTimeout(hide, 30000);
+  } catch {
+    showToast(T.subHwidError, { kind: "error" });
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderSubscriptionsList(profile) {
   if (!els.subscriptionsList) return;
   els.subscriptionsList.innerHTML = "";
@@ -3129,6 +3208,7 @@ function renderSubscriptionsList(profile) {
           <input type="checkbox" data-act="toggle-auto-failover" data-id="${sub.id}"${sub.autoFailover ? " checked" : ""}${sub.autoRefresh ? "" : " disabled"}>
           <span>${escapeHtml(T.subAutoFailover)}</span>
         </label>
+        ${subscriptionHwidControl(sub.id, sub.sendHwid === true, isBusy)}
         ${errorBlock}
       </div>
       <div class="card-actions">
@@ -3331,11 +3411,13 @@ function openSubscriptionForm() {
   els.manualKeyForm.hidden = true;
   els.newSubscriptionName.value = "";
   els.newSubscriptionUrl.value = "";
+  els.newSubscriptionHwid.innerHTML = subscriptionHwidControl("", false);
   setSubscriptionFormStatus("info", "");
 }
 
 function closeSubscriptionForm() {
   els.subscriptionForm.hidden = true;
+  els.newSubscriptionHwid.replaceChildren();
 }
 
 function setSubscriptionFormStatus(kind, message) {
@@ -3420,11 +3502,11 @@ function setActiveProxy(proxyId) {
   renderActiveProxyList(profile);
 }
 
-async function fetchSubscriptionViaBackend(url) {
+async function fetchSubscriptionViaBackend(url, sendHwid = false) {
   const res = await fetchWithTimeout("/api/routing.cgi?kind=subscription-fetch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url })
+    body: JSON.stringify({ url, sendHwid: sendHwid === true })
   });
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || `fetch failed (${res.status})`);
@@ -3445,15 +3527,18 @@ async function saveSubscription() {
     return;
   }
   setSubscriptionFormStatus("info", T.subLoading || "Loading…");
+  const hwidToggle = els.newSubscriptionHwid.querySelector("input");
+  const sendHwid = hwidToggle.checked;
+  hwidToggle.disabled = true;
   els.saveSubscriptionBtn.disabled = true;
   try {
-    const result = await fetchSubscriptionViaBackend(url);
+    const result = await fetchSubscriptionViaBackend(url, sendHwid);
     // The fetch may take seconds. If the user switched the active profile
     // during that window, mutating the stale `profile` reference would
     // stash this subscription into the wrong profile — silently — because
     // persistState() writes the whole state and the current UI panel
     // belongs to a different profile. Bail cleanly.
-    if (getActiveProfile() !== profile) {
+    if (getActiveProfile() !== profile || !hwidToggle.isConnected || els.subscriptionForm.hidden) {
       setSubscriptionFormStatus("info", T.subCancelled || "cancelled — profile switched");
       return;
     }
@@ -3466,6 +3551,7 @@ async function saveSubscription() {
       id: subId,
       name: name || (new URL(url).host),
       url,
+      sendHwid,
       autoRefresh: false,
       autoFailover: false,
       autoRefreshIntervalHours: 6,
@@ -3500,6 +3586,7 @@ async function saveSubscription() {
   } catch (err) {
     setSubscriptionFormStatus("error", String(err.message || err).slice(0, 200));
   } finally {
+    hwidToggle.disabled = false;
     els.saveSubscriptionBtn.disabled = false;
   }
 }
@@ -3516,7 +3603,7 @@ async function refreshSubscription(subId) {
   const toast = showToast(formatMessage(T.subRefreshingFmt, { name: sub.name }), { kind: "progress" });
 
   try {
-    const result = await fetchSubscriptionViaBackend(sub.url);
+    const result = await fetchSubscriptionViaBackend(sub.url, sub.sendHwid);
     // If the sub was deleted OR the user switched profiles while we were
     // fetching, drop the result on the floor — otherwise we mutate an
     // orphan `sub` and, worse, add new proxies with `source: subId` that
@@ -4653,6 +4740,7 @@ function normalizeSubscriptionEntry(entry) {
     id: sanitizeId(entry.id, "sub"),
     name: String(entry.name || url.replace(/^https?:\/\//, "").slice(0, 32)),
     url,
+    sendHwid: entry.sendHwid === true,
     autoRefresh: entry.autoRefresh === true,
     autoFailover: entry.autoRefresh === true && entry.autoFailover === true,
     autoRefreshIntervalHours: Number(entry.autoRefreshIntervalHours) > 0 ? Number(entry.autoRefreshIntervalHours) : 6,

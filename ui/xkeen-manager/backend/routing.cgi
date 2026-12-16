@@ -288,6 +288,7 @@ get_kind() {
     kind=geodata-update|*'&kind=geodata-update'|kind=geodata-update'&'*)
       printf 'geodata-update'
       ;;
+    kind=subscription-hwid) printf 'subscription-hwid' ;;
     kind=subscription-fetch|*'&kind=subscription-fetch'|kind=subscription-fetch'&'*)
       printf 'subscription-fetch'
       ;;
@@ -830,7 +831,8 @@ valid_probe_port() {
 #   - Response capped at 256KB and 10s wall time (DoS mitigation)
 #   - Prefers curl; falls back to wget only if it has HTTPS support
 fetch_subscription() {
-  URL="$(json_field url)"
+  URL="$(jq -er '.url | select(type=="string")' "$TMP_BODY" 2>/dev/null)" || URL=""
+  SEND_HWID="$(jq -r '.sendHwid == true' "$TMP_BODY" 2>/dev/null)" || SEND_HWID=false
 
   if [ -z "$URL" ]; then
     json_err "missing url field"
@@ -899,6 +901,10 @@ fetch_subscription() {
   FETCHER=""
   if [ -x /opt/bin/curl ]; then
     FETCHER="curl"
+  elif [ "$SEND_HWID" = true ]; then
+    json_err "curl required to send router ID"
+    rm -f "$TMP_BODY"
+    exit 0
   elif [ -x /opt/bin/wget ] && /opt/bin/wget --version 2>&1 | grep -qiE '\+https|gnutls|openssl|ssl/tls'; then
     FETCHER="wget"
   else
@@ -913,33 +919,29 @@ fetch_subscription() {
   # return VLESS-UUIDs / vmess-passwords from subscription B in the
   # response to A.
   TMP_FETCH="/tmp/xkeen-sub-fetch-$$.raw"
-  TMP_FETCH_ERR="/tmp/xkeen-sub-fetch-$$.err"
-  rm -f "$TMP_FETCH" "$TMP_FETCH_ERR"
+  rm -f "$TMP_FETCH"
 
   if [ "$FETCHER" = "curl" ]; then
-    /opt/bin/curl -fsSL \
-      --max-time 10 \
-      --max-filesize 262144 \
-      -A 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36 AntiGoblin/1.0' \
-      -H 'Accept: application/json, text/plain, */*' \
-      -H 'Accept-Language: ru-RU,ru;q=0.9,en;q=0.8' \
-      -H "Origin: https://${HOST_PART}" \
-      -H "Referer: https://${HOST_PART}/" \
-      -o "$TMP_FETCH" \
-      "$URL" 2>"$TMP_FETCH_ERR"
+    xkeen_subscription_curl "$URL" "$HOST_PART" "$TMP_FETCH" "$SEND_HWID" 2>/dev/null
     RC=$?
   else
     /opt/bin/wget -q \
       --timeout=10 \
       --tries=1 \
       -O "$TMP_FETCH" \
-      "$URL" 2>"$TMP_FETCH_ERR"
+      "$URL" 2>/dev/null
     RC=$?
   fi
 
   if [ "$RC" -ne 0 ] || [ ! -s "$TMP_FETCH" ]; then
-    json_err "fetch failed (rc=$RC, fetcher=$FETCHER)"
-    rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_FETCH_ERR"
+    if [ "$SEND_HWID" = true ] && [ "$RC" = 47 ]; then
+      json_err "HWID requires the final HTTPS URL without redirects"
+    elif [ "$RC" = 125 ]; then
+      json_err "router ID unavailable"
+    else
+      json_err "fetch failed (rc=$RC, fetcher=$FETCHER)"
+    fi
+    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
@@ -951,7 +953,7 @@ fetch_subscription() {
   # already capped via --max-filesize 262144.
   if [ "$FETCHER" = "wget" ] && [ "$SIZE" -gt 262144 ]; then
     json_err "subscription response too large ($SIZE > 262144 bytes)"
-    rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_FETCH_ERR"
+    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
@@ -959,12 +961,12 @@ fetch_subscription() {
 
   if [ -z "$ENCODED" ]; then
     json_err "base64 encoding produced empty output (size=$SIZE)"
-    rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_FETCH_ERR"
+    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
   json_ok "{\"ok\":true,\"size\":${SIZE},\"fetcher\":\"${FETCHER}\",\"raw\":\"${ENCODED}\"}"
-  rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_FETCH_ERR"
+  rm -f "$TMP_BODY" "$TMP_FETCH"
   exit 0
 }
 
@@ -1282,6 +1284,16 @@ case "$REQUEST_METHOD" in
       && "$APP_UPDATE_SCRIPT" status | jq -e '.running == true' >/dev/null 2>&1; then
       json_err "application update in progress"
       rm -f "$TMP_BODY"; exit 0
+    fi
+
+    if [ "$KIND" = "subscription-hwid" ]; then
+      if HWID="$(xkeen_router_hwid)"; then
+        json_ok "{\"ok\":true,\"hwid\":\"$HWID\"}"
+      else
+        json_err "router ID unavailable"
+      fi
+      rm -f "$TMP_BODY"
+      exit 0
     fi
 
     case "$KIND" in

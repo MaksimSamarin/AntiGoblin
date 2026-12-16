@@ -327,10 +327,10 @@ JOBS="$(jq -r --argjson now "$NOW_MS" '
   | select(.autoRefresh == true)
   | (.autoRefreshIntervalHours // 6) as $hours
   | select(((.lastFetched // 0) + ($hours * 3600000)) <= $now)
-  | [$profile.id, .id, .url] | @tsv
+  | [$profile.id, .id, (.sendHwid == true), .url] | @tsv
 ' "$BASE_STATE" 2>/dev/null | head -n 4)"
 
-if [ -n "$JOBS" ]; then printf '%s\n' "$JOBS"; fi | while IFS="$(printf '\t')" read -r PROFILE_ID SUB_ID URL; do
+if [ -n "$JOBS" ]; then printf '%s\n' "$JOBS"; fi | while IFS="$(printf '\t')" read -r PROFILE_ID SUB_ID SEND_HWID URL; do
   [ -n "$PROFILE_ID" ] && [ -n "$SUB_ID" ] && [ -n "$URL" ] || continue
   case "$URL" in https://*) ;; *)
     jq -cn --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" \
@@ -365,13 +365,7 @@ if [ -n "$JOBS" ]; then printf '%s\n' "$JOBS"; fi | while IFS="$(printf '\t')" r
   esac
 
   BODY="$WORK_DIR/body-$SUB_ID"
-  ERR="$WORK_DIR/error-$SUB_ID"
-  /opt/bin/curl -fsSL --max-time 10 --max-filesize 262144 \
-    -A 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36 AntiGoblin/1.0' \
-    -H 'Accept: application/json, text/plain, */*' \
-    -H 'Accept-Language: ru-RU,ru;q=0.9,en;q=0.8' \
-    -H "Origin: https://${HOST_PART}" -H "Referer: https://${HOST_PART}/" \
-    -o "$BODY" "$URL" 2>"$ERR"
+  xkeen_subscription_curl "$URL" "$HOST_PART" "$BODY" "$SEND_HWID" 2>/dev/null
   RC=$?
   if [ "$RC" -ne 0 ] || [ ! -s "$BODY" ]; then
     jq -cn --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" --arg rc "$RC" \
