@@ -7,12 +7,15 @@ const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../ui/xkeen-manager");
 const app = path.join(root, "app.js");
 const dummy = new Proxy({}, { get: () => () => {} });
-let payload;
+let payload, requestBody;
 const ctx = {
   __ANTIGOBLIN_HEADLESS__: true,
   localStorage: dummy, window: dummy, AbortController, setTimeout, clearTimeout,
   document: { getElementById: () => dummy, querySelectorAll: () => [], documentElement: dummy },
-  fetch: async () => ({ ok: true, json: async () => ({ ok: true, raw: payload }) })
+  fetch: async (_, options) => {
+    requestBody = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ ok: true, raw: payload }) };
+  }
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(app, "utf8"), ctx);
@@ -73,6 +76,14 @@ async function main() {
   ctx.stateForTest = state;
   vm.runInContext("state = stateForTest; renderProxiesPanel = renderSubscriptionsList = persistState = () => {}; showToast = () => ({update(){}})", ctx);
   await ctx.refreshSubscription("s");
+  assert.equal(requestBody.sendHwid, false);
+  const opted = ctx.normalizeSubscriptionEntry({ ...profile.subscriptions[0], sendHwid: true, hwid: "other" });
+  assert.equal(opted.sendHwid, true);
+  assert(!("hwid" in opted));
+  assert.equal(ctx.normalizeSubscriptionEntry({ ...opted, sendHwid: "true" }).sendHwid, false);
+  profile.subscriptions[0] = opted;
+  await ctx.refreshSubscription("s");
+  assert.deepEqual(requestBody, { url: opted.url, sendHwid: true });
   assert.equal(chosen().config.address, "new.example.org");
   assert.equal(chosen().name, "Вариант");
   assert.equal(profile.proxies.length, 12);

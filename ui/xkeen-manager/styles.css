@@ -1178,6 +1178,30 @@ code { color: var(--accent-2); }
   -webkit-appearance: checkbox;
 }
 
+.subscription-hwid .hwid-info {
+  margin: 4px 0 0 23px;
+  max-width: 62ch;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.subscription-hwid .hwid-show {
+  margin-left: 4px;
+  padding: 3px 8px;
+  font-size: inherit;
+}
+
+.subscription-hwid code:not([hidden]) {
+  display: block;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.subscription-hwid:not(:has(input:checked)) .hwid-info {
+  display: none;
+}
+
 .card-actions {
   display: flex;
   gap: 6px;

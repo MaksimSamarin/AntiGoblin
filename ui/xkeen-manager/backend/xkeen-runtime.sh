@@ -6,6 +6,47 @@
 
 PATH="/opt/bin:/opt/sbin:/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 
+# One random installation ID. Keep it outside the web root and profile
+# exports. Never accept an identifier or arbitrary headers from the panel.
+xkeen_router_hwid() (
+  file=/opt/etc/antigoblin-hwid
+  [ ! -L "$file" ] || return 1
+  if [ ! -e "$file" ]; then
+    uuid="$(cat /proc/sys/kernel/random/uuid 2>/dev/null)" || return 1
+    [ "${#uuid}" = 36 ] || return 1
+    # Manual and scheduled first fetches can race. Only one may create
+    # the file. The other reads the winner's value or fails closed.
+    (umask 077; set -C; printf '%s\n' "$uuid" > "$file") 2>/dev/null || [ -f "$file" ] || return 1
+  fi
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  uuid="$(cat "$file" 2>/dev/null)" || return 1
+  [ "${#uuid}" = 36 ] || return 1
+  printf '%s\n' "$uuid" | grep -Ex '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+)
+
+# Both callers validate the HTTPS host before invoking this helper.
+xkeen_subscription_curl() (
+  endpoint="$1"; host="$2"; destination="$3"; send_hwid="$4"
+  set -- -q -fsS --globoff --proto '=https' --max-time 10 --max-filesize 262144 \
+    -H 'Accept: application/json, text/plain, */*' \
+    -H 'Accept-Language: ru-RU,ru;q=0.9,en;q=0.8' \
+    -H "Origin: https://$host" -H "Referer: https://$host/" -o "$destination"
+  if [ "$send_hwid" = true ]; then
+    uid_value="$(xkeen_router_hwid)" || return 125
+    # Pass the ID on stdin, not in the process list. Do not follow a
+    # redirect with a custom identifying header, even to another HTTPS URL.
+    version="$(head -n 1 /opt/share/xkeen-manager/VERSION 2>/dev/null | tr -d '\r')"
+    case "$version" in ''|*[!0-9.]*) version=unknown ;; esac
+    status="$(printf 'X-HWID: %s\n' "$uid_value" |
+      /opt/bin/curl "$@" -A "AntiGoblin/$version (Linux)" -H 'X-Device-OS: Linux' \
+        -H @- -w '%{http_code}' --url "$endpoint")" || return $?
+    case "$status" in 2??) return 0 ;; 3??) return 47 ;; *) return 22 ;; esac
+  fi
+  /opt/bin/curl "$@" -L --proto-redir '=https' \
+    -A 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36 AntiGoblin/1.0' \
+    --url "$endpoint"
+)
+
 # The private core exists only after an explicit, verified installation.
 XRAY_BIN=/opt/sbin/xray
 [ ! -x /opt/libexec/antigoblin/xray ] || XRAY_BIN=/opt/libexec/antigoblin/xray
