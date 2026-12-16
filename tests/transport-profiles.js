@@ -42,6 +42,12 @@ if (process.argv[2] === "--stdin") {
 
 async function main() {
   assert.equal(parse(legacy).length, 6);
+  const slash = legacy.map(uri => uri.replace("?", "/?"));
+  assert.equal(parse(slash).length, 6);
+  assert.equal(parse([...legacy, ...slash]).length, 6);
+  for (const suffix of ["bad", "//", "/path", "/path:8443", "e1", ".5"]) {
+    assert.equal(parse(["hy2://user@a.example:443" + suffix + "?sni=a.example"]).length, 0);
+  }
   const [custom] = parse([mq + "&alpn=h2&host=alt.test&path=%2Ftunnel"]);
   assert.equal(build(custom).streamSettings.masqueSettings.path, "/tunnel");
   assert.equal(build(custom).streamSettings.masqueSettings.host, "alt.test");
@@ -75,6 +81,12 @@ async function main() {
   payload = Buffer.from([links[0], links[0]].join("\n")).toString("base64");
   await ctx.refreshSubscription("s");
   assert.equal(JSON.stringify(profile.proxies), snapshot);
+  const beforeRefresh = profile.subscriptions[0].lastFetched;
+  payload = Buffer.from([h2, "hysteria2://example@hy.example:443xyz/"].join("\n")).toString("base64");
+  await ctx.refreshSubscription("s");
+  assert.equal(JSON.stringify(profile.proxies), snapshot);
+  assert.equal(profile.subscriptions[0].lastFetched, beforeRefresh);
+  assert(profile.subscriptions[0].lastError);
   const m = profile.proxies.find(p => p.config.protocol === "masque");
   ctx.setActiveProxy(m.id);
   assert.notEqual(profile.activeProxyId, m.id);

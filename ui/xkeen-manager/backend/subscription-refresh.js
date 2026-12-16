@@ -56,8 +56,9 @@
       continue;
     }
     const parsed = parseSubscriptionText(decodeSubscriptionBody(job.bodyBase64));
-    if (!parsed.configs.length) {
-      sub.lastError = parsed.invalidIdentity ? "invalid profile or duplicate rimeId" : "scheduled refresh returned no recognised keys";
+    if (!parsed.configs.length || parsed.errors.length) {
+      sub.lastError = parsed.invalidIdentity ? "invalid profile or duplicate rimeId" :
+        parsed.errors.length ? "subscription parse failed; previous keys kept" : "scheduled refresh returned no recognised keys";
       failed++;
       continue;
     }

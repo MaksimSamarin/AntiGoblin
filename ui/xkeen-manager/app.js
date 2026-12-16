@@ -1,5 +1,5 @@
 const STORAGE_KEY = "xkeen-manager-state-v7";
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.5.1";
 let appliedStateSnapshot = null;
 let currentApplyStep = "";
 let appUpdateTimer = null;
@@ -528,6 +528,7 @@ const LOCALES = {
     authLoginHint: "\u041c\u043e\u0436\u043d\u043e \u0432\u043e\u0439\u0442\u0438 \u043a\u0430\u043a \u0447\u0435\u0440\u0435\u0437 \u0443\u0436\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u0443\u044e \u0441\u0435\u0441\u0441\u0438\u044e Keenetic, \u0442\u0430\u043a \u0438 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e \u043b\u043e\u0433\u0438\u043d\u043e\u043c \u0438 \u043f\u0430\u0440\u043e\u043b\u0435\u043c \u043e\u0442 \u0432\u0435\u0431-\u043c\u043e\u0440\u0434\u044b.",
     loginImported: "VLESS URL \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d",
     importError: "\u041e\u0448\u0438\u0431\u043a\u0430 \u0438\u043c\u043f\u043e\u0440\u0442\u0430",
+    partialSubscription: "Часть ссылок не распознана. Предыдущий список ключей сохранён.",
     invalidIdentity: "Некорректный профиль или повтор rimeId. Список сохранён без изменений.",
     staleActive: "Активный ключ исчез из подписки. Сохранён последний вариант.",
     masqueDisabled: "MASQUE недоступен. Проверь ядро Xray.",
@@ -775,6 +776,7 @@ const LOCALES = {
     authLoginHint: "You can use either an existing Keenetic web session or sign in here with the same router UI credentials.",
     loginImported: "VLESS URL imported",
     importError: "Import error",
+    partialSubscription: "Some links could not be parsed. The previous key list was kept.",
     invalidIdentity: "Invalid transport or duplicate rimeId. List unchanged.",
     staleActive: "Active key missing upstream. Last profile retained.",
     masqueDisabled: "MASQUE unavailable. Check the Xray core.",
@@ -3526,8 +3528,10 @@ async function refreshSubscription(subId) {
       toast.update(`«${sub.name}»: ${T.subCancelled}`, "info");
       return;
     }
-    if (result.configs.length === 0) {
-      sub.lastError = result.invalidIdentity ? T.invalidIdentity : T.subEmpty;
+    // A parse error is not evidence that the provider removed a server.
+    if (!result.configs.length || result.errors.length) {
+      sub.lastError = result.invalidIdentity ? T.invalidIdentity :
+        result.errors.length ? T.partialSubscription : T.subEmpty;
       persistState();
       renderProxiesPanel(profile);
       toast.update(`«${sub.name}»: ${sub.lastError}`, "error");
@@ -3944,7 +3948,7 @@ function validTransport(c) {
 function parseMasqueUri(uri) {
   const error = { ok: false, error: "Invalid MASQUE TLS / Basic profile" };
   try {
-    const match = /^masque:\/\/(\[[a-f0-9:.]+\]|[a-z0-9_.-]+):(\d+)\?([^#]+)(?:#(.*))?$/i.exec(uri);
+    const match = /^masque:\/\/(\[[a-f0-9:.]+\]|[a-z0-9_.-]+):(\d+)\/?\?([^#]+)(?:#(.*))?$/i.exec(uri);
     if (!match) return error;
     const params = Object.create(null);
     for (const pair of match[3].split("&")) {
@@ -3997,7 +4001,9 @@ function parseVlessUri(uri) {
   // Some providers URL-encode `%` and other special chars in the user-info
   // portion. Symmetric with the hy2 parser below, which already decodes.
   try { uuid = decodeURIComponent(uuid); } catch { /* leave raw */ }
-  const hostPort = body.slice(atIdx + 1);
+  // An optional root path belongs to the URI, not the numeric port.
+  const hostPort = body.slice(atIdx + 1).replace(/\/$/, "");
+  if (hostPort.includes("/")) return { ok: false, error: "unexpected URI path" };
   if (!uuid || !hostPort) return { ok: false, error: "empty uuid or host" };
 
   // rightmost colon — handles IPv6 in brackets
@@ -4156,7 +4162,9 @@ function parseHysteria2Uri(uri) {
   if (atIdx < 0) return { ok: false, error: "missing @ in hysteria2 URI" };
   let password = body.slice(0, atIdx);
   try { password = decodeURIComponent(password); } catch { /* keep raw */ }
-  const hostPort = body.slice(atIdx + 1);
+  // An optional root path belongs to the URI, not the numeric port.
+  const hostPort = body.slice(atIdx + 1).replace(/\/$/, "");
+  if (hostPort.includes("/")) return { ok: false, error: "unexpected URI path" };
   if (!password || !hostPort) return { ok: false, error: "empty password or host" };
 
   const colonIdx = hostPort.lastIndexOf(":");
