@@ -75,7 +75,6 @@ rollback_assets() {
 update_assets() {
   [ -x /opt/bin/curl ] || { log 'update failed: curl missing'; return 1; }
   [ -x /opt/bin/jq ] || { log 'update failed: jq missing'; return 1; }
-  [ -x /opt/sbin/xray ] || { log 'update failed: xray missing'; return 1; }
   [ -f "$RUNTIME" ] || { log 'update failed: runtime missing'; return 1; }
   mkdir -p "$ASSET_DIR" || return 1
   AVAILABLE_KB="$(df -Pk "$ASSET_DIR" 2>/dev/null | awk 'NR==2 {print $4}')"
@@ -92,12 +91,13 @@ update_assets() {
   wait "$PID_IP" || RC=1
   wait "$PID_SITE" || RC=1
   [ "$RC" -eq 0 ] || { log 'update failed: download or checksum'; return 1; }
-  XRAY_LOCATION_ASSET="$WORK/download" /opt/sbin/xray run -test -confdir "$CONFIG_DIR" >/dev/null 2>&1 \
-    || { log 'update failed: candidate assets reject current xray config'; return 1; }
-
   . "$RUNTIME"
   xkeen_lock_acquire || { log 'update skipped: apply lock busy'; return 1; }
   LOCK_HELD=1
+  [ -x "$XRAY_BIN" ] || { log 'update failed: xray missing'; return 1; }
+  XRAY_LOCATION_ASSET="$WORK/download" "$XRAY_BIN" run -test -confdir "$CONFIG_DIR" >/dev/null 2>&1 \
+    || { log 'update failed: candidate assets reject current xray config'; return 1; }
+
   cp "$WORK/download/geoip.dat" "$ASSET_DIR/geoip.dat.new-$$" \
     && cp "$WORK/download/geosite.dat" "$ASSET_DIR/geosite.dat.new-$$" \
     || { rm -f "$ASSET_DIR/geoip.dat.new-$$" "$ASSET_DIR/geosite.dat.new-$$"; log 'update failed: staging'; return 1; }
@@ -112,7 +112,7 @@ update_assets() {
     fi
   done
   chmod 644 "$ASSET_DIR/geoip.dat" "$ASSET_DIR/geosite.dat" 2>/dev/null || true
-  if ! XRAY_LOCATION_ASSET="$ASSET_DIR" /opt/sbin/xray run -test -confdir "$CONFIG_DIR" >/dev/null 2>&1; then
+  if ! XRAY_LOCATION_ASSET="$ASSET_DIR" "$XRAY_BIN" run -test -confdir "$CONFIG_DIR" >/dev/null 2>&1; then
     rollback_assets
     log 'update failed: installed assets reject current xray config; rolled back'
     return 1

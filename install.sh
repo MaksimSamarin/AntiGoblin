@@ -168,6 +168,14 @@ install_packages() {
   ESSENTIAL_PKGS="xray uhttpd_kn iptables ipset conntrack jq gawk ca-bundle quickjs curl coreutils-base64"
   OPTIONAL_PKGS="cron wget tar gzip coreutils-timeout net-tools-netstat"
 
+  # A supported router must be able to verify and unpack the pinned core
+  # even when the previous release did not require these tools.
+  case "$(uname -s):$(uname -m)" in
+    Linux:arm64|Linux:aarch64)
+      command -v unzip >/dev/null || ESSENTIAL_PKGS="$ESSENTIAL_PKGS unzip"
+      command -v sha256sum >/dev/null || ESSENTIAL_PKGS="$ESSENTIAL_PKGS coreutils-sha256sum" ;;
+  esac
+
   MISSING_ESSENTIAL=""
   for pkg in $ESSENTIAL_PKGS; do
     if ! /opt/bin/opkg list-installed | grep -q "^${pkg} "; then
@@ -337,6 +345,36 @@ deploy_file() {
   chmod "$MODE" "$DST"
 }
 
+# Keep the operator's auth endpoint and other settings across both the
+# updater and manual reinstalls. Never source a file on removable media.
+persist_ui_config() {
+  ui_conf="$1"
+  ui_source=/dev/null
+  if [ -f "$ui_conf" ]; then
+    ui_source="$ui_conf"
+    if [ -z "${ANTIGOBLIN_UI_PORT:-}" ]; then
+      old_port="$(awk -F= '
+        { sub(/\r$/, "") }
+        $1 == "PORT" && NF == 2 && $2 ~ /^[0-9]+$/ && $2 >= 1 && $2 <= 65535 {
+          print $2 + 0; exit
+        }
+      ' "$ui_source")" || die "Cannot read $ui_conf"
+      [ -z "$old_port" ] || UI_PORT="$old_port"
+    fi
+  elif [ -e "$ui_conf" ]; then
+    die "Expected a file at $ui_conf"
+  fi
+  case "$UI_PORT" in ''|*[!0-9]*|??????*) die "Invalid AntiGoblin UI port" ;; esac
+  [ "$UI_PORT" -ge 1 ] && [ "$UI_PORT" -le 65535 ] || die "Invalid AntiGoblin UI port"
+
+  ui_new="$(mktemp "$ui_conf.XXXXXX")" || die "Cannot stage $ui_conf"
+  if ! awk -v port="$UI_PORT" 'BEGIN { print "PORT=" port } !/^PORT=/ { print }' "$ui_source" > "$ui_new" \
+      || ! chmod 644 "$ui_new" || ! mv "$ui_new" "$ui_conf"; then
+    rm -f "$ui_new"
+    die "Cannot update $ui_conf"
+  fi
+}
+
 deploy_sources() {
   CONFIGS="$SRC_DIR/configs/xkeen"
   UI="$SRC_DIR/ui/xkeen-manager"
@@ -409,9 +447,7 @@ deploy_sources() {
     fi
   fi
 
-  # Persist UI port for the init script (source of truth for :$UI_PORT).
-  printf 'PORT=%s\n' "$UI_PORT" > /opt/etc/antigoblin.conf
-  chmod 644 /opt/etc/antigoblin.conf
+  persist_ui_config /opt/etc/antigoblin.conf
 
   log "Deploying UI"
   deploy_file "$UI/styles.css" /opt/share/xkeen-manager/styles.css 644
@@ -435,6 +471,7 @@ deploy_sources() {
 
   log "Deploying init and watchdog scripts"
   deploy_file "$SCRIPTS/antigoblin-selfheal-loop.sh" /opt/share/xkeen-manager/api/xkeen-selfheal-loop.sh
+  deploy_file "$SCRIPTS/antigoblin-xray.sh" /opt/sbin/antigoblin-xray
   deploy_file "$SCRIPTS/antigoblin-geodata.sh" /opt/share/xkeen-manager/api/antigoblin-geodata.sh
   deploy_file "$SCRIPTS/antigoblin-app-update.sh" /opt/share/xkeen-manager/api/antigoblin-app-update.sh
   deploy_file "$SCRIPTS/antigoblin-subscription-refresh.sh" /opt/share/xkeen-manager/api/antigoblin-subscription-refresh.sh
@@ -654,6 +691,18 @@ cleanup() {
   rm -rf "$WORK_DIR"
 }
 
+# The updater running on 1.4.x is an immutable copy of the old worker.
+# Its last install step must activate Xray too. exec preserves its parent
+# PID so the core helper verifies the lock owner without taking a second lock.
+finish_legacy_update() {
+  [ "${ANTIGOBLIN_CORE_BY_WORKER:-0}" != 1 ] || return 0
+  case "$WORK_DIR" in
+    /opt/var/run/antigoblin-app-update/job-*/install-work)
+      [ -n "${ANTIGOBLIN_SRC_DIR:-}" ] || die "Missing staged update"
+      exec /opt/bin/sh /opt/sbin/antigoblin-xray bundle "$UI_PORT" ;;
+  esac
+}
+
 main() {
   require_entware
   install_packages
@@ -676,6 +725,7 @@ main() {
   fi
   cleanup
   print_summary
+  finish_legacy_update
 }
 
 main "$@"

@@ -1,5 +1,5 @@
 const STORAGE_KEY = "xkeen-manager-state-v7";
-const APP_VERSION = "1.4.5";
+const APP_VERSION = "1.5.0";
 let appliedStateSnapshot = null;
 let currentApplyStep = "";
 let appUpdateTimer = null;
@@ -14,16 +14,16 @@ function interfaceText(key) {
   const strings = {
     ru: { details: "Дополнительные настройки профиля", dirty: "Есть неприменённые изменения",
       state: "Сохранение настроек…", outbounds: "Подготовка подключения…", "sing-box": "Обработка сервисов…", routing: "Применение маршрутов…",
-      update: "Обновить приложение", checking: "Проверка обновлений…", latest: "Установлена актуальная версия",
-      confirm: "Установить AntiGoblin {version}? Во время обновления VPN и панель могут ненадолго переподключиться.",
-      updating: "Обновление приложения…", updated: "Приложение обновлено. Перезагрузка панели…", failed: "Не удалось обновить приложение",
+      update: "Обновить AntiGoblin", checking: "Проверка обновлений…", latest: "Установлена актуальная версия",
+      confirm: "Установить AntiGoblin {version}? На поддерживаемых роутерах обновится и Xray. VPN и панель могут ненадолго переподключиться.",
+      updating: "Обновление AntiGoblin…", updated: "AntiGoblin обновлён. Перезагрузка панели…", failed: "Не удалось обновить AntiGoblin",
       unknown: "Версия не определена", timeout: "Обновление ещё выполняется. Перезагрузи панель, чтобы проверить статус.",
       all: "Весь трафик профиля", more: "ещё", domains: "Домены", ips: "IP-правила" },
     en: { details: "Additional profile settings", dirty: "There are unapplied changes",
       state: "Saving settings…", outbounds: "Preparing connection…", "sing-box": "Processing services…", routing: "Applying routes…",
-      update: "Update application", checking: "Checking for updates…", latest: "The latest version is installed",
-      confirm: "Install AntiGoblin {version}? The VPN and panel may briefly reconnect during the update.",
-      updating: "Updating application…", updated: "Application updated. Reloading the panel…", failed: "Application update failed",
+      update: "Update AntiGoblin", checking: "Checking for updates…", latest: "The latest version is installed",
+      confirm: "Install AntiGoblin {version} including Xray on supported routers? The VPN and panel may briefly reconnect during the update.",
+      updating: "Updating AntiGoblin…", updated: "AntiGoblin updated. Reloading the panel…", failed: "AntiGoblin update failed",
       unknown: "Unknown version", timeout: "The update is still running. Reload the panel to check its status.",
       all: "All profile traffic", more: "more", domains: "Domains", ips: "IP rules" }
   };
@@ -143,7 +143,8 @@ function showAppUpdateProgress(info, visible) {
   const names = ru ? ["Подготовка", "Скачивание", "Установка", "Проверка"] : ["Preparing", "Downloading", "Installing", "Verifying"];
   const messages = {
     checking: ru ? ["Проверяем обновления…", "Запрашиваем последнюю стабильную версию."] : ["Checking for updates…", "Looking for the latest stable version."],
-    starting: ru ? ["Подготавливаем обновление…", "Запускаем обновление приложения."] : ["Preparing the update…", "Starting the application update."],
+    core: ru ? ["Обновляем Xray…", "Проверяем совместимость ядра, конфигурацию и запуск VPN."] : ["Updating Xray…", "Checking core compatibility, configuration and VPN startup."],
+    starting: ru ? ["Подготавливаем обновление…", "Запускаем обновление AntiGoblin."] : ["Preparing the update…", "Starting the AntiGoblin update."],
     downloading: ru ? ["Скачиваем новую версию…", "Роутер загружает и распаковывает файлы релиза."] : ["Downloading the new version…", "The router is downloading and unpacking the release."],
     installing: ru ? ["Устанавливаем обновление…", "Сохраняем настройки, устанавливаем файлы и перезапускаем службы. Этот этап может занять несколько минут."] : ["Installing the update…", "Saving settings, installing files and restarting services. This step may take a few minutes."],
     verifying: ru ? ["Проверяем результат…", "Проверяем установленную версию и доступность панели."] : ["Verifying the update…", "Checking the installed version and panel availability."],
@@ -157,14 +158,20 @@ function showAppUpdateProgress(info, visible) {
   const text = messages[phase] || messages.starting;
   const title = document.getElementById("appUpdateProgressTitle");
   const detail = document.getElementById("appUpdateProgressDetail");
-  const detailText = phase === "failed" && info.message ? info.message : text[1];
+  const coreResults = {
+    unsupported: ru ? "AntiGoblin обновлён. Для этой архитектуры сохранена прежняя версия Xray." : "AntiGoblin updated. Xray was kept on this architecture.",
+    updated: ru ? "AntiGoblin и Xray обновлены. Перезагружаем панель…" : "AntiGoblin and Xray updated. Reloading…",
+    current: ru ? "AntiGoblin обновлён. Xray уже актуален." : "AntiGoblin updated. Xray is already up to date."
+  };
+  const detailText = phase === "failed" && info.message ? info.message :
+    phase === "succeeded" && coreResults[info.message] ? coreResults[info.message] : text[1];
   // Repeated status polls must not repeatedly announce identical live content.
   if (region.dataset.phase === phase && title.textContent === text[0] && detail.textContent === detailText) return;
   region.dataset.phase = phase;
   title.textContent = text[0];
   detail.textContent = detailText;
   const knownPhase = phase === "reconnecting" || phase === "waiting" ? appUpdatePhase : phase;
-  const index = phase === "succeeded" ? 4 : phase === "checking" ? 0 : Math.max(0, stages.indexOf(knownPhase));
+  const index = phase === "succeeded" ? 4 : phase === "checking" ? 0 : knownPhase === "core" ? 3 : Math.max(0, stages.indexOf(knownPhase));
   const list = document.getElementById("appUpdateProgressSteps");
   list.hidden = phase === "failed";
   list.setAttribute("aria-label", ru ? "Этапы обновления" : "Update steps");
@@ -187,7 +194,7 @@ function showAppUpdateState(info) {
   showAppUpdateProgress(info, appUpdateActive || wasActive || appUpdatePollingSince > 0 || info.phase === "failed");
   button.disabled = appUpdateActive;
   button.textContent = interfaceText(appUpdateActive ? "updating" : "update");
-  // Updating application files must not race with profile/configuration edits.
+  // Updating AntiGoblin files must not race with profile/configuration edits.
   const layout = document.querySelector(".layout");
   if (layout) layout.inert = appUpdateActive || !!currentApplyStep;
   els.saveApplyBtn.disabled = appUpdateActive || !!currentApplyStep;
@@ -243,7 +250,11 @@ async function updateApplication() {
       showToast(`${interfaceText("latest")} (${info.currentVersion})`, { kind: "success" });
       return;
     }
-    if (!window.confirm(interfaceText("confirm").replace("{version}", info.latestVersion))) return;
+    const confirmation = info.coreOnly
+      ? (currentLang === "en" ? "Update Xray for the installed AntiGoblin version? VPN will briefly reconnect."
+        : "Обновить Xray для установленной версии AntiGoblin? VPN ненадолго переподключится.")
+      : interfaceText("confirm").replace("{version}", info.latestVersion);
+    if (!window.confirm(confirmation)) return;
     if (currentApplyStep) return;
     showAppUpdateState({ ...info, running: true, phase: "starting" });
     const job = await appUpdateRequest("start", { confirm: true });
@@ -365,7 +376,7 @@ const LOCALES = {
     trafficTypeVpn: "\u0427\u0435\u0440\u0435\u0437 VPN",
     trafficTypeBypass: "\u041c\u0438\u043c\u043e VPN",
     proxyTitle: "\u041a\u043e\u043d\u0444\u0438\u0433 \u043f\u0440\u043e\u043a\u0441\u0438",
-    proxyUrlLabel: "VLESS URL",
+    proxyUrlLabel: "VLESS / VMess / Hy2 / MASQUE URI",
     proxyAddressLabel: "\u0421\u0435\u0440\u0432\u0435\u0440",
     proxyPortLabel: "\u041f\u043e\u0440\u0442",
     muxKicker: "Mux / XUDP",
@@ -489,7 +500,7 @@ const LOCALES = {
     subRefreshKeptFmt: "~{n} \u0431\u0435\u0437 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439",
     subRefreshRemovedFmt: "\u2212{n} \u0443\u0434\u0430\u043b\u0451\u043d\u043e",
     subRefreshNoChanges: "\u0431\u0435\u0437 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439",
-    manualKeyMissingFmt: "\u041d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442: {fields}. \u0417\u0430\u043f\u043e\u043b\u043d\u0438 \u043f\u043e\u043b\u044f \u0438\u043b\u0438 \u0432\u0441\u0442\u0430\u0432\u044c vless:// / vmess:// / hysteria2:// URI.",
+    manualKeyMissingFmt: "\u041d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442: {fields}. \u0417\u0430\u043f\u043e\u043b\u043d\u0438 \u043f\u043e\u043b\u044f \u0438\u043b\u0438 \u0432\u0441\u0442\u0430\u0432\u044c vless:// / vmess:// / hysteria2:// / masque:// URI.",
     fieldAddress: "\u0430\u0434\u0440\u0435\u0441",
     fieldUUID: "UUID",
     fieldPassword: "\u043f\u0430\u0440\u043e\u043b\u044c",
@@ -511,12 +522,16 @@ const LOCALES = {
     saveStateTitle: "\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 state \u043d\u0430 \u0440\u043e\u0443\u0442\u0435\u0440\u0435 \u0431\u0435\u0437 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f xray \u0438 \u0431\u0435\u0437 \u043f\u0440\u0438\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0446\u0438\u0438.",
     saveApplyTitle: "\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 state \u043d\u0430 \u0440\u043e\u0443\u0442\u0435\u0440\u0435, \u0433\u0435\u043d\u0435\u0440\u0438\u0440\u0443\u0435\u0442 05_routing.json, \u0434\u0435\u043b\u0430\u0435\u0442 backup \u0438 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 xray.",
     repairTitle: "\u041f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 runtime XKeen/xray: \u0446\u0435\u043f\u043e\u0447\u043a\u0443 xkeen \u0438 \u043f\u0440\u043e\u0446\u0435\u0441\u0441 xray.",
-    importProxyTitle: "\u0412\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 \u043f\u043e\u043b\u044f \u043f\u0440\u043e\u043a\u0441\u0438 \u0438\u0437 \u0441\u0441\u044b\u043b\u043a\u0438 vless://",
-    probeProxyTitle: "\u041f\u0440\u043e\u0432\u0435\u0440\u044f\u0435\u0442 \u0441 \u0440\u043e\u0443\u0442\u0435\u0440\u0430, \u0440\u0435\u0437\u043e\u043b\u0432\u0438\u0442\u0441\u044f \u043b\u0438 \u0445\u043e\u0441\u0442 \u0438 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442\u0441\u044f \u043b\u0438 TCP-\u043f\u043e\u0440\u0442.",
+    importProxyTitle: "Импорт ссылки VLESS, VMess, Hy2 или MASQUE",
+    probeProxyTitle: "Для XHTTP, MASQUE и Hy2 проверяет HTTPS через применённый туннель. Для остальных ключей проверяет TCP.",
     authRequiredMessage: "\u041d\u0443\u0436\u043d\u0430 \u0430\u043a\u0442\u0438\u0432\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0432 \u0432\u0435\u0431-\u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0435 Keenetic. \u0412\u043e\u0439\u0434\u0438 \u0432 \u0432\u0435\u0431-\u043c\u043e\u0440\u0434\u0443 \u0440\u043e\u0443\u0442\u0435\u0440\u0430 \u0438 \u043e\u0431\u043d\u043e\u0432\u0438 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443.",
     authLoginHint: "\u041c\u043e\u0436\u043d\u043e \u0432\u043e\u0439\u0442\u0438 \u043a\u0430\u043a \u0447\u0435\u0440\u0435\u0437 \u0443\u0436\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u0443\u044e \u0441\u0435\u0441\u0441\u0438\u044e Keenetic, \u0442\u0430\u043a \u0438 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e \u043b\u043e\u0433\u0438\u043d\u043e\u043c \u0438 \u043f\u0430\u0440\u043e\u043b\u0435\u043c \u043e\u0442 \u0432\u0435\u0431-\u043c\u043e\u0440\u0434\u044b.",
     loginImported: "VLESS URL \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d",
     importError: "\u041e\u0448\u0438\u0431\u043a\u0430 \u0438\u043c\u043f\u043e\u0440\u0442\u0430",
+    invalidIdentity: "Некорректный профиль или повтор rimeId. Список сохранён без изменений.",
+    staleActive: "Активный ключ исчез из подписки. Сохранён последний вариант.",
+    masqueDisabled: "MASQUE недоступен. Проверь ядро Xray.",
+    tunnelVerified: "Туннель работает",
     probeAvailable: "TCP {address}:{port} \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d{ipPart}",
     probeFailed: "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043d\u0435 \u043f\u0440\u043e\u0448\u043b\u0430",
     probeError: "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438",
@@ -568,7 +583,7 @@ const LOCALES = {
     stackVersions: "Версии",
     stackXrayVer: "xray", stackSingboxVer: "sing-box", stackKernel: "ядро", stackUptime: "uptime",
     stackVpnSection: "VPN",
-    stackVpnHost: "сервер", stackVpnExitIp: "exit IP", stackVpnSni: "Reality SNI",
+    stackVpnHost: "сервер", stackVpnExitIp: "exit IP", stackVpnSni: "TLS / Reality SNI",
     stackNetSection: "Сеть",
     stackWanIface: "WAN-интерфейс", stackWanIp: "WAN IP", stackGw: "default gateway", stackLan: "LAN сеть",
     stackXkeenSection: "xkeen",
@@ -611,7 +626,7 @@ const LOCALES = {
     trafficTypeVpn: "Through VPN",
     trafficTypeBypass: "Outside VPN",
     proxyTitle: "Proxy config",
-    proxyUrlLabel: "VLESS URL",
+    proxyUrlLabel: "VLESS / VMess / Hy2 / MASQUE URI",
     proxyAddressLabel: "Server",
     proxyPortLabel: "Port",
     muxKicker: "Mux / XUDP",
@@ -734,7 +749,7 @@ const LOCALES = {
     subRefreshKeptFmt: "~{n} unchanged",
     subRefreshRemovedFmt: "−{n} removed",
     subRefreshNoChanges: "no changes",
-    manualKeyMissingFmt: "Missing: {fields}. Fill the fields or paste a vless:// / vmess:// / hysteria2:// URI.",
+    manualKeyMissingFmt: "Missing: {fields}. Fill the fields or paste a vless:// / vmess:// / hysteria2:// / masque:// URI.",
     fieldAddress: "address",
     fieldUUID: "UUID",
     fieldPassword: "password",
@@ -754,12 +769,16 @@ const LOCALES = {
     saveStateTitle: "Save state on the router without applying xray changes.",
     saveApplyTitle: "Save state, generate 05_routing.json, back up files, and restart xray.",
     repairTitle: "Rebuild XKeen/xray runtime: xkeen chain and xray process.",
-    importProxyTitle: "Fill proxy fields from a vless:// link.",
-    probeProxyTitle: "Check from the router whether the host resolves and the TCP port opens.",
+    importProxyTitle: "Import a VLESS, VMess, Hy2 or MASQUE URI",
+    probeProxyTitle: "Test HTTPS via the applied XHTTP, MASQUE or Hy2 tunnel. Other keys use TCP.",
     authRequiredMessage: "An active Keenetic web session is required. Sign in to the router web UI and refresh the page.",
     authLoginHint: "You can use either an existing Keenetic web session or sign in here with the same router UI credentials.",
     loginImported: "VLESS URL imported",
     importError: "Import error",
+    invalidIdentity: "Invalid transport or duplicate rimeId. List unchanged.",
+    staleActive: "Active key missing upstream. Last profile retained.",
+    masqueDisabled: "MASQUE unavailable. Check the Xray core.",
+    tunnelVerified: "Tunnel verified",
     probeAvailable: "TCP {address}:{port} is reachable{ipPart}",
     probeFailed: "Probe failed",
     probeError: "Probe error",
@@ -811,7 +830,7 @@ const LOCALES = {
     stackVersions: "Versions",
     stackXrayVer: "xray", stackSingboxVer: "sing-box", stackKernel: "kernel", stackUptime: "uptime",
     stackVpnSection: "VPN",
-    stackVpnHost: "server", stackVpnExitIp: "exit IP", stackVpnSni: "Reality SNI",
+    stackVpnHost: "server", stackVpnExitIp: "exit IP", stackVpnSni: "TLS / Reality SNI",
     stackNetSection: "Network",
     stackWanIface: "WAN interface", stackWanIp: "WAN IP", stackGw: "default gateway", stackLan: "LAN net",
     stackXkeenSection: "xkeen",
@@ -878,6 +897,16 @@ const fallbackState = {
 };
 
 let state = null;
+let masqueAvailable = false;
+
+function canActivate(config) {
+  return validTransport(config) && (config.protocol !== "masque" || masqueAvailable);
+}
+
+function firstAvailable(proxies) {
+  return proxies.find(p => !p.stale && canActivate(p.config))?.id || null;
+}
+
 
 const els = {
   authOverlay: document.getElementById("authOverlay"),
@@ -1215,7 +1244,8 @@ function bindTopLevel() {
     // fields" flow (their schemas differ), so we add them directly as a
     // proxy entry and close the form.
     let parsed = null;
-    if (/^(hysteria2|hy2):\/\//i.test(raw)) parsed = parseHysteria2Uri(raw);
+    if (/^masque:\/\//i.test(raw)) parsed = parseMasqueUri(raw);
+    else if (/^(hysteria2|hy2):\/\//i.test(raw)) parsed = parseHysteria2Uri(raw);
     else if (/^vmess:\/\//i.test(raw)) parsed = parseVmessUri(raw);
 
     if (parsed) {
@@ -1242,7 +1272,7 @@ function bindTopLevel() {
           config: parsed.config
         };
         profile.proxies.push(newProxy);
-        if (!profile.activeProxyId) profile.activeProxyId = newProxy.id;
+        if (!profile.activeProxyId && canActivate(parsed.config)) profile.activeProxyId = newProxy.id;
       }
       // Import committed the buffer — don't let closeManualKeyForm revert.
       manualKeyFormSnapshot = null;
@@ -1261,7 +1291,7 @@ function bindTopLevel() {
       return;
     }
     profile.proxyConfig = {
-      ...normalizeProxyConfig(profile.proxyConfig),
+      ...createDefaultProxyConfig(),
       ...vlessParsed.config
     };
     persistState();
@@ -1279,7 +1309,7 @@ function bindTopLevel() {
       const probe = await probeProxy(config);
       if (probe.ok) {
         const ipPart = probe.resolvedIp ? `, IP ${probe.resolvedIp}` : "";
-        toast.update(formatMessage(T.probeAvailable, { address: probe.address, port: probe.port, ipPart }), "success");
+        toast.update(probe.tunnel ? T.tunnelVerified + " · " + securityBadge(config) : formatMessage(T.probeAvailable, { address: probe.address, port: probe.port, ipPart }), "success");
       } else {
         toast.update(probe.error || T.probeFailed, "error");
       }
@@ -1561,6 +1591,9 @@ function bindTopLevel() {
     // step so the user sees WHICH one failed, not a generic "Save failed".
     let step = "state";
     try {
+      const selected = getActiveProxyConfig(getActiveProfile());
+      if (!canActivate(selected)) throw new Error(T.masqueDisabled);
+      buildOutboundsDocument(getActiveProfile());
       step = currentApplyStep = "state"; renderApplyStatus(); await saveRemoteState();
       step = currentApplyStep = "outbounds"; renderApplyStatus(); await saveRemoteOutbounds();
       step = currentApplyStep = "sing-box"; renderApplyStatus(); await saveRemoteSingbox();
@@ -1743,6 +1776,10 @@ function ctSeverity(count, max) {
 
 function vpnSeverity(vpn, services) {
   const transport = String(vpn?.transport || "tcp").toLowerCase();
+  if (transport === "udp" && vpn.protocol && vpn.protocol !== "hysteria2") {
+    if (!services?.xray?.running || !services.xray.listenTcp) return "critical";
+    return vpn.host ? "ok" : "warn";
+  }
   if (transport === "udp") {
     if (!services?.singbox?.running || !services?.singbox?.listenUdp) return "critical";
     return vpn?.host ? "ok" : "warn";
@@ -1769,6 +1806,15 @@ async function renderHealth() {
   } catch (error) {
     els.healthBadges.innerHTML = `<div class="health-error">${escapeHtml(T.healthFetchFailed)}: ${escapeHtml(error.message)}</div>`;
     return;
+  }
+  const available = payload.services?.xray?.masque === true;
+  if (masqueAvailable !== available) {
+    masqueAvailable = available;
+    const active = getActiveProfile();
+    if (active) {
+      if (!active.activeProxyId) active.activeProxyId = firstAvailable(active.proxies || []);
+      renderProxiesPanel(active);
+    }
   }
   const services = payload.services || {};
   const checks = payload.checks || {};
@@ -1834,7 +1880,7 @@ async function renderHealth() {
     <span class="health-dot" aria-hidden="true"></span>
     <span class="health-text">
       <span class="health-name">VPN tunnel</span>
-      <span class="health-status">${escapeHtml(vpn.host || "—")}</span>
+      <span class="health-status">${escapeHtml([vpn.protocol, vpn.host, vpn.alpn, vpn.download].filter(Boolean).join(" · ") || "—")}</span>
     </span>
     <span class="health-extra health-metric ${vpnActivityWarn ? "metric-warn" : ""}">upstream ${escapeHtml(vpnTransport)}: ${vpnActivity}</span>
     ${(vpn.finWait || 0) > 0 ? `<span class="health-extra health-metric ${(vpn.finWait || 0) >= 20 ? "metric-warn" : ""}">FIN_WAIT: ${vpn.finWait}</span>` : ""}
@@ -2106,7 +2152,7 @@ async function renderStackInfo() {
       rows: [
         [T.stackVpnHost || "сервер", vpn.host ? `${vpn.host}:${vpn.port}` : "—"],
         [T.stackVpnExitIp || "exit IP", vpn.exitIp || "—"],
-        [T.stackVpnSni || "Reality SNI", vpn.sni || "—"]
+        [T.stackVpnSni || "TLS / Reality SNI", vpn.sni || "—"]
       ]
     },
     {
@@ -2210,6 +2256,8 @@ async function restartService(svc) {
 }
 
 async function probeProxy(config) {
+  if (!canActivate(config)) throw new Error(T.masqueDisabled);
+  const tunnel = config.network === "xhttp" || config.protocol === "masque" || config.protocol === "hysteria2";
   const response = await fetchWithTimeout(PROBE_URL, {
     method: "POST",
     headers: {
@@ -2217,7 +2265,9 @@ async function probeProxy(config) {
     },
     body: JSON.stringify({
       address: config.address,
-      port: Number(config.port)
+      port: Number(config.port),
+      tunnel: tunnel ? buildOutboundsDocument(getActiveProfile()).outbounds[0] : undefined,
+      hy2: config.protocol === "hysteria2" ? buildSingboxDocument(getActiveProfile()).outbounds[0] : undefined
     })
   });
   return await parseResponseOrThrow(response);
@@ -2883,7 +2933,7 @@ async function hydrateProxyConfigFromRemote() {
     // outbound). Idempotent: only when proxies is empty AND remoteConfig
     // has enough fields (address + uuid/password).
     const remoteHasAuth = remoteConfig && remoteConfig.address
-      && (remoteConfig.uuid || remoteConfig.password);
+      && (remoteConfig.uuid || remoteConfig.password || remoteConfig.authorization);
     if (remoteHasAuth && (!profile.proxies || profile.proxies.length === 0)) {
       profile.proxies = profile.proxies || [];
       const promoted = {
@@ -2952,7 +3002,10 @@ function renderProxyConfig(profile) {
 }
 
 function renderMuxConfig(profile) {
+  const masque = getActiveProxyConfig(profile).protocol === "masque";
   const config = normalizeMuxConfig(profile.muxConfig);
+  if (masque) config.mode = "off";
+  if (els.muxMode) els.muxMode.disabled = masque;
   if (els.muxMode) els.muxMode.value = config.mode;
   if (els.muxUdp443) els.muxUdp443.value = config.xudpProxyUDP443;
   if (els.muxXudpConcurrency) els.muxXudpConcurrency.value = config.xudpConcurrency;
@@ -3013,6 +3066,13 @@ function securityBadge(config) {
   const sec = (config.security || "none").toLowerCase();
   const net = (config.network || "tcp").toLowerCase();
   const proto = (config.protocol || "vless").toLowerCase();
+  const alpn = (Array.isArray(config.alpn) && config.alpn.join("/")) || "auto";
+  if (proto === "masque") return "MASQUE CONNECT-IP · " + alpn + " · Mux off" + (masqueAvailable ? "" : " · " + T.masqueDisabled);
+  if (net === "xhttp") {
+    const down = config.xhttpExtra?.downloadSettings;
+    const paths = down ? "Split ↑" + alpn + " ↓" + down.tlsSettings.alpn.join("/") : alpn;
+    return proto + " · XHTTP " + paths + " · " + (config.mode || "auto");
+  }
   if (proto === "hysteria2") return "hy2+tls+quic";
   return `${proto}+${sec}+${net}`;
 }
@@ -3177,6 +3237,7 @@ function renderManualKeysList(profile) {
 }
 
 function renderActiveProxyList(profile) {
+  renderMuxConfig(profile);
   if (!els.activeProxyList) return;
   els.activeProxyList.innerHTML = "";
   const proxies = profile.proxies || [];
@@ -3195,9 +3256,9 @@ function renderActiveProxyList(profile) {
     li.className = "active-row" + (p.id === activeId ? " selected" : "");
     li.dataset.proxyId = p.id;
     li.innerHTML = `
-      <input type="radio" name="activeProxy" value="${p.id}" ${p.id === activeId ? "checked" : ""} class="active-radio-input">
+      <input type="radio" name="activeProxy" value="${p.id}" ${p.id === activeId ? "checked" : ""} class="active-radio-input" ${canActivate(p.config) ? "" : "disabled"}>
       <div class="active-info">
-        <div class="active-name">${escapeHtml(p.name)}</div>
+        <div class="active-name">${escapeHtml(p.name)}${p.stale ? " · " + escapeHtml(T.staleActive) : ""}</div>
         <div class="active-meta">
           <span>${escapeHtml(srcLabel)}</span>
           <span>·</span>
@@ -3294,7 +3355,8 @@ function saveManualKey() {
   if (!profile) return;
   const config = normalizeProxyConfig(profile.proxyConfig);
   const proto = (config.protocol || "vless").toLowerCase();
-  const needsSecret = proto === "hysteria2" ? !!config.password : !!config.uuid;
+  if (!validTransport(config)) return setProbeStatus("error", "Invalid transport");
+  const needsSecret = proto === "masque" ? !!config.authorization : proto === "hysteria2" ? !!config.password : !!config.uuid;
   const port = sanitizeProxyPort(config.port);
   if (!config.address || !needsSecret || !port) {
     const secretLabel = proto === "hysteria2" ? (T.fieldPassword || "password") : (T.fieldUUID || "UUID");
@@ -3302,7 +3364,7 @@ function saveManualKey() {
                : !needsSecret ? secretLabel
                : (T.fieldPortRange || "port (1..65535)");
     setProbeStatus("error", formatMessage(
-      T.manualKeyMissingFmt || "Missing: {fields}. Fill the fields or paste a vless:// / vmess:// / hysteria2:// URI.",
+      T.manualKeyMissingFmt || "Missing: {fields}. Fill the fields or paste a vless:// / vmess:// / hysteria2:// / masque:// URI.",
       { fields: what }
     ));
     return;
@@ -3322,7 +3384,7 @@ function saveManualKey() {
       source: "manual",
       config
     });
-    if (!profile.activeProxyId) {
+    if (!profile.activeProxyId && canActivate(config)) {
       profile.activeProxyId = profile.proxies[profile.proxies.length - 1].id;
     }
   }
@@ -3340,7 +3402,7 @@ function deleteProxy(proxyId) {
   if (!confirm(T.confirmDeleteKey)) return;
   profile.proxies = (profile.proxies || []).filter((p) => p.id !== proxyId);
   if (profile.activeProxyId === proxyId) {
-    profile.activeProxyId = profile.proxies.length ? profile.proxies[0].id : null;
+    profile.activeProxyId = firstAvailable(profile.proxies);
   }
   persistState();
   renderProxiesPanel(profile);
@@ -3350,10 +3412,7 @@ function setActiveProxy(proxyId) {
   const profile = getActiveProfile();
   if (!profile) return;
   const proxy = (profile.proxies || []).find((p) => p.id === proxyId);
-  if (!proxy) return;
-  // Any parsed protocol is activatable now (vless/vmess via xray,
-  // hy2 via sing-box bridge). Kept intentionally simple — bring back
-  // a check + toast when a future transport genuinely can't activate.
+  if (!proxy || !canActivate(proxy.config)) return;
   profile.activeProxyId = proxyId;
   persistState();
   renderActiveProxyList(profile);
@@ -3367,17 +3426,7 @@ async function fetchSubscriptionViaBackend(url) {
   });
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || `fetch failed (${res.status})`);
-  // data.raw is base64 of the HTTP body. Body itself is typically base64 of URIs.
-  const httpBody = atob(data.raw);
-  let text;
-  try {
-    let inner = httpBody.replace(/-/g, "+").replace(/_/g, "/").trim();
-    while (inner.length % 4) inner += "=";
-    text = atob(inner);
-  } catch {
-    text = httpBody;
-  }
-  return parseSubscriptionText(text);
+  return parseSubscriptionText(decodeSubscriptionBody(data.raw));
 }
 
 async function saveSubscription() {
@@ -3407,7 +3456,7 @@ async function saveSubscription() {
       return;
     }
     if (result.configs.length === 0) {
-      setSubscriptionFormStatus("error", T.subNoConfigs || "Subscription has no recognisable keys");
+      setSubscriptionFormStatus("error", result.invalidIdentity ? T.invalidIdentity : T.subNoConfigs || "Subscription has no recognisable keys");
       return;
     }
     const subId = `sub-${newId()}`;
@@ -3435,7 +3484,7 @@ async function saveSubscription() {
     if (!profile.activeProxyId && profile.proxies.length) {
       // .find could return undefined if all cfgs failed normalisation
       // — guard so .id doesn't crash the save.
-      const first = profile.proxies.find((p) => p.source === subId);
+      const first = profile.proxies.find((p) => p.source === subId && canActivate(p.config));
       if (first) profile.activeProxyId = first.id;
     }
     closeSubscriptionForm();
@@ -3464,16 +3513,6 @@ async function refreshSubscription(subId) {
   renderSubscriptionsList(profile); // show spinner state
   const toast = showToast(formatMessage(T.subRefreshingFmt, { name: sub.name }), { kind: "progress" });
 
-  // Remember if the active proxy was from this sub — if the refresh removes
-  // it we report that in the toast instead of silently falling back.
-  const activeProxyBefore = profile.activeProxyId;
-  const activeFromThisSub = (profile.proxies || []).find(
-    (p) => p.id === activeProxyBefore && p.source === subId
-  );
-  const activeKeyBefore = activeFromThisSub
-    ? activeFromThisSub.config.address + ":" + activeFromThisSub.config.port + "/" + activeFromThisSub.config.uuid
-    : null;
-
   try {
     const result = await fetchSubscriptionViaBackend(sub.url);
     // If the sub was deleted OR the user switched profiles while we were
@@ -3488,69 +3527,27 @@ async function refreshSubscription(subId) {
       return;
     }
     if (result.configs.length === 0) {
-      sub.lastError = T.subEmpty;
+      sub.lastError = result.invalidIdentity ? T.invalidIdentity : T.subEmpty;
       persistState();
       renderProxiesPanel(profile);
-      toast.update(`«${sub.name}»: ${T.subEmpty}`, "error");
+      toast.update(`«${sub.name}»: ${sub.lastError}`, "error");
       return;
     }
 
-    // Diff by (protocol:address:port/uuid|password). Include protocol and
-    // secret so two hy2 keys sharing address:port aren't collapsed into
-    // "kept" — that would silently drop the second key on every refresh.
-    const keyOf = (c) => `${c.protocol || "vless"}:${c.address}:${c.port}/${c.uuid || c.password || ""}`;
-    const oldProxies = (profile.proxies || []).filter((p) => p.source === subId);
-    const oldByKey = new Map(oldProxies.map((p) => [keyOf(p.config), p]));
-    const newProxies = [];
-    const addedNames = [];
-    let kept = 0;
-    for (const cfg of result.configs) {
-      const key = keyOf(cfg);
-      const existing = oldByKey.get(key);
-      if (existing) {
-        existing.config = cfg;
-        existing.name = cfg.name;
-        newProxies.push(existing);
-        oldByKey.delete(key);
-        kept++;
-      } else {
-        newProxies.push({
-          id: `proxy-${newId()}`,
-          name: cfg.name,
-          source: subId,
-          config: cfg
-        });
-        addedNames.push(cfg.name);
-      }
-    }
-    const removedNames = Array.from(oldByKey.values()).map((p) => p.name);
-    profile.proxies = [
-      ...(profile.proxies || []).filter((p) => p.source !== subId),
-      ...newProxies
-    ];
-
-    // If the active proxy was removed by this refresh, fall back and tell the
-    // user via the toast so the change isn't invisible.
-    let activeLostMessage = "";
-    if (profile.activeProxyId && !profile.proxies.some((p) => p.id === profile.activeProxyId)) {
-      profile.activeProxyId = newProxies[0]?.id || profile.proxies[0]?.id || null;
-      const fallbackName = profile.proxies.find((p) => p.id === profile.activeProxyId)?.name;
-      activeLostMessage = activeKeyBefore && fallbackName
-        ? formatMessage(T.subActiveResetToFmt || " · active reset to {name}", { name: fallbackName })
-        : (T.subActiveResetPlain || " · active reset");
-    }
-
+    const { added, kept, removed, activeRemoved } = mergeSubscription(profile, subId, result.configs, () => "proxy-" + newId());
+    const activeLostMessage = activeRemoved ? " · " + T.staleActive : "";
     sub.lastFetched = Date.now();
-    sub.lastError = null;
+    sub.lastRefreshStats = { added, kept, removed };
+    sub.lastError = activeRemoved ? T.staleActive : null;
     persistState();
     renderProxiesPanel(profile);
 
     const parts = [];
-    if (addedNames.length) parts.push(formatMessage(T.subRefreshAddedFmt || "+{n} new", { n: addedNames.length }));
+    if (added) parts.push(formatMessage(T.subRefreshAddedFmt || "+{n} new", { n: added }));
     if (kept) parts.push(formatMessage(T.subRefreshKeptFmt || "~{n} unchanged", { n: kept }));
-    if (removedNames.length) parts.push(formatMessage(T.subRefreshRemovedFmt || "−{n} removed", { n: removedNames.length }));
+    if (removed) parts.push(formatMessage(T.subRefreshRemovedFmt || "−{n} removed", { n: removed }));
     const summary = parts.length ? parts.join(", ") : (T.subRefreshNoChanges || "no changes");
-    toast.update(`«${sub.name}»: ${summary}${activeLostMessage}`, "success");
+    toast.update(`«${sub.name}»: ${summary}${activeLostMessage}`, activeRemoved ? "info" : "success");
   } catch (err) {
     sub.lastError = String(err.message || err).slice(0, 200);
     persistState();
@@ -3576,7 +3573,7 @@ function deleteSubscription(subId) {
   profile.subscriptions = profile.subscriptions.filter((s) => s.id !== subId);
   profile.proxies = (profile.proxies || []).filter((p) => p.source !== subId);
   if (profile.activeProxyId && !profile.proxies.some((p) => p.id === profile.activeProxyId)) {
-    profile.activeProxyId = profile.proxies.length ? profile.proxies[0].id : null;
+    profile.activeProxyId = firstAvailable(profile.proxies);
   }
   revealedSubs.delete(subId);
   const revealTimer = revealedTimers.get(subId);
@@ -3593,8 +3590,21 @@ const SINGBOX_QUIC_TPROXY_PORT = 61222;
 
 function buildOutboundsDocument(profile) {
   const config = getActiveProxyConfig(profile);
-  const mux = buildMuxObject(profile.muxConfig);
   const protocol = (config.protocol || "vless").toLowerCase();
+
+  if (!validTransport(config)) throw new Error("Invalid transport profile");
+  if (protocol === "masque") {
+    const masqueSettings = { headers: { Authorization: config.authorization } };
+    if (config.path) masqueSettings.path = config.path;
+    if (config.host) masqueSettings.host = config.host;
+    return { outbounds: [{
+      tag: "vless-reality", protocol, settings: { address: config.address, port: config.port },
+      streamSettings: {
+        network: "masque", security: "tls",
+        tlsSettings: { serverName: config.serverName, alpn: config.alpn, ...(config.fingerprint ? { fingerprint: config.fingerprint } : {}) }, masqueSettings
+      }
+    }, { protocol: "freedom", tag: "direct" }] };
+  }
 
   // Hysteria2 is not xray-native. We keep the "vless-reality" tag (routing
   // rules reference it everywhere) but route the outbound through sing-box
@@ -3637,7 +3647,7 @@ function buildOutboundsDocument(profile) {
           ]
         },
         streamSettings: buildStreamSettings(config),
-        mux
+        mux: buildMuxObject(profile.muxConfig)
       },
       {
         protocol: "freedom",
@@ -3733,24 +3743,14 @@ function buildSingboxDocument(profile) {
 function extractProxyConfig(doc) {
   const outbound = (doc?.outbounds || []).find((item) => item.tag === "vless-reality");
   if (!outbound) return null;
-  const vnext = outbound?.settings?.vnext?.[0] || {};
-  const user = vnext?.users?.[0] || {};
-  const reality = outbound?.streamSettings?.realitySettings || {};
-  return normalizeProxyConfig({
-    address: vnext.address,
-    port: vnext.port,
-    uuid: user.id,
-    flow: user.flow,
-    publicKey: reality.publicKey,
-    serverName: reality.serverName,
-    shortId: reality.shortId,
-    fingerprint: reality.fingerprint
-  });
+  const config = parseXraySubscriptionOutbound(outbound);
+  return config && validTransport(config) ? config : null;
 }
 
 function extractMuxConfig(doc) {
   const outbound = (doc?.outbounds || []).find((item) => item.tag === "vless-reality");
   if (!outbound) return null;
+  if (outbound.protocol === "masque") return null;
   return normalizeMuxConfig(outbound.mux || {});
 }
 
@@ -3819,6 +3819,154 @@ function normalizeProxyConfig(config) {
   };
 }
 
+if (typeof globalThis.atob !== "function") {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  globalThis.atob = function (input) {
+    const value = String(input || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    let bits = 0, bitCount = 0, output = "";
+    for (const char of value.replace(/=+$/, "")) {
+      const index = alphabet.indexOf(char);
+      if (index < 0) throw new Error("invalid base64");
+      bits = (bits << 6) | index;
+      bitCount += 6;
+      if (bitCount >= 8) {
+        bitCount -= 8;
+        output += String.fromCharCode((bits >> bitCount) & 255);
+      }
+    }
+    return output;
+  };
+}
+
+// Shared by the browser and QuickJS. Never log a legacy key (contains credentials).
+function transportKey(c, legacy = false) {
+  const protocol = c.protocol || "vless";
+  if (!legacy && c.rimeId) return JSON.stringify([protocol, c.rimeId]);
+  const d = c.xhttpExtra?.downloadSettings;
+  return JSON.stringify([protocol, c.address, Number(c.port), c.uuid || c.password || c.authorization,
+    c.network || "tcp", c.security || "none", c.alpn || [], c.mode || "", c.path || "",
+    c.host || "", c.serverName || "", c.network === "grpc" ? (c.serviceName || "") : "",
+    c.authority || "", c.flow || "",
+    d && [d.address, d.port, d.network, d.security, d.tlsSettings?.serverName,
+      d.tlsSettings?.alpn, d.xhttpSettings?.mode || "", d.xhttpSettings?.host || "",
+      d.xhttpSettings?.path || ""]]);
+}
+
+function mergeSubscription(profile, source, configs, makeId) {
+  const all = profile.proxies || [];
+  const old = all.filter(p => p.source === source);
+  const ids = new Set(all.map(p => p.id));
+  const available = new Map();
+  for (const p of old) {
+    const key = transportKey(p.config);
+    if (!available.has(key) || p.id === profile.activeProxyId) available.set(key, p);
+  }
+  const counts = new Map();
+  for (const config of configs) {
+    const key = transportKey(config, true);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const used = new Set();
+  let added = 0;
+  const next = configs.map(config => {
+    const key = transportKey(config);
+    let match = available.get(key);
+    if (!match && config.rimeId) {
+      // Upgrade legacy entries only if the exact transport matches uniquely.
+      const prior = transportKey(config, true);
+      if (counts.get(prior) === 1) match = available.get(prior);
+    }
+    if (match) used.add(match.id);
+    else {
+      const base = makeId(key);
+      let id = base, suffix = 0;
+      while (ids.has(id)) id = base + "-" + (++suffix);
+      ids.add(id);
+      match = { id, source };
+      added++;
+    }
+    return { ...match, name: config.name, config, stale: false };
+  });
+  const missing = old.filter(p => !used.has(p.id));
+  const active = missing.find(p => p.id === profile.activeProxyId);
+  if (active) next.push({ ...active, stale: true });
+  profile.proxies = [...all.filter(p => p.source !== source), ...next];
+  return { added, kept: used.size, removed: missing.length - Number(!!active), activeRemoved: !!active };
+}
+
+function validEndpoint(host, port) {
+  return typeof host === "string" && /^(?:[a-z0-9_.-]+|[a-f0-9]*:[a-f0-9:.]+)$/i.test(host)
+    && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function validTransport(c) {
+  if (c.rimeId !== undefined && (typeof c.rimeId !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(c.rimeId))) return false;
+  const single = list => Array.isArray(list) && list.length === 1 && ["h2", "h3"].includes(list[0]);
+  const record = obj => obj && typeof obj === "object" && !Array.isArray(obj);
+  const only = (obj, names) => record(obj) && Object.keys(obj).every(k => names.includes(k));
+  const clean = str => str === undefined || (typeof str === "string" && !/[\x00-\x1f\x7f]/.test(str));
+  if (c.protocol === "masque") {
+    if (!clean(c.fingerprint) || c.security !== "tls" || c.network !== "masque" || !single(c.alpn)
+        || !validEndpoint(c.address, c.port) || !validEndpoint(c.serverName, c.port)
+        || !clean(c.path) || !clean(c.host) || (c.path && !c.path.startsWith("/"))
+        || !/^Basic [A-Za-z0-9+/]+={0,2}$/.test(c.authorization || "")) return false;
+    try {
+      const encoded = c.authorization.slice(6);
+      if (encoded.length % 4) return false;
+      const auth = decodeURIComponent(Array.from(atob(encoded), ch => "%" + ch.charCodeAt(0).toString(16).padStart(2, "0")).join(""));
+      return /^[^:\x00-\x1f]+:[^\x00-\x1f]+$/.test(auth);
+    } catch { return false; }
+  }
+  if (c.network !== "xhttp") return true;
+  if (c.rimeId && (!c.uuid || c.flow || c.protocol !== "vless")) return false;
+  if (!validEndpoint(c.address, c.port) || !clean(c.path) || !clean(c.host)
+      || !["", "auto", "packet-up", "stream-up", "stream-one"].includes(c.mode || "")) return false;
+  if (c.rimeId && (c.security !== "tls" || !single(c.alpn) || !validEndpoint(c.serverName, c.port)
+      || !["packet-up", "stream-up"].includes(c.mode) || (c.alpn[0] === "h3" && c.mode !== "packet-up"))) return false;
+  if (c.xhttpExtra == null) return true;
+  if (!record(c.xhttpExtra)) return false;
+  if (Object.keys(c.xhttpExtra).some(k => k.toLowerCase() === "downloadsettings" && k !== "downloadSettings")) return false;
+  if (!("downloadSettings" in c.xhttpExtra)) return true;
+  const d = c.xhttpExtra.downloadSettings;
+  // Restrict nested streams to TLS/XHTTP. No local files, socket overrides or recursion.
+  return only(d, ["address", "port", "network", "security", "tlsSettings", "xhttpSettings"])
+    && validEndpoint(d.address, d.port) && d.network === "xhttp" && d.security === "tls"
+    && c.security === "tls" && single(c.alpn) && c.mode !== "stream-one"
+    && only(d.tlsSettings, ["serverName", "alpn", "fingerprint", "allowInsecure"])
+    && !d.tlsSettings.allowInsecure && validEndpoint(d.tlsSettings.serverName, d.port)
+    && single(d.tlsSettings.alpn) && clean(d.tlsSettings.fingerprint)
+    && (!c.rimeId || d.tlsSettings.alpn[0] !== c.alpn[0])
+    && only(d.xhttpSettings, ["path", "host", "mode", "xPaddingBytes"])
+    && clean(d.xhttpSettings.path) && clean(d.xhttpSettings.host)
+    && ["", "auto", "packet-up", "stream-up"].includes(d.xhttpSettings.mode || "");
+}
+
+function parseMasqueUri(uri) {
+  const error = { ok: false, error: "Invalid MASQUE TLS / Basic profile" };
+  try {
+    const match = /^masque:\/\/(\[[a-f0-9:.]+\]|[a-z0-9_.-]+):(\d+)\?([^#]+)(?:#(.*))?$/i.exec(uri);
+    if (!match) return error;
+    const params = Object.create(null);
+    for (const pair of match[3].split("&")) {
+      const eq = pair.indexOf("=");
+      const key = pair.slice(0, eq);
+      if (eq < 1 || key in params) return error;
+      params[key] = decodeURIComponent(pair.slice(eq + 1));
+    }
+    const headers = JSON.parse(params.headers);
+    if (["warp", "privatekey", "publickey", "user", "pass"].some(k => k in params)) return error;
+    if (Object.keys(headers).length !== 1 || typeof headers.Authorization !== "string") return error;
+    const address = match[1].replace(/^\[|\]$/g, "");
+    const config = normalizeProxyConfig({
+      protocol: "masque", network: "masque", security: params.security || "", flow: "",
+      address, port: Number(match[2]), serverName: params.sni || address, alpn: [params.alpn],
+      authorization: headers.Authorization, host: params.host || "", path: params.path || "",
+      fingerprint: params.fp || "", rimeId: params.rimeId, name: decodeURIComponent(match[4] || "") || address
+    });
+    return validTransport(config) ? { ok: true, config } : error;
+  } catch { return error; }
+}
+
 // Parse a single vless:// URI per the standard URL shape
 // vless://UUID@HOST:PORT?param=value&...#friendly-name
 // Returns { ok: true, config } or { ok: false, error }
@@ -3856,16 +4004,17 @@ function parseVlessUri(uri) {
   const colonIdx = hostPort.lastIndexOf(":");
   if (colonIdx < 0) return { ok: false, error: "missing port" };
   const host = hostPort.slice(0, colonIdx).replace(/^\[|\]$/g, "");
-  const port = parseInt(hostPort.slice(colonIdx + 1), 10);
+  const port = /^\d+$/.test(hostPort.slice(colonIdx + 1)) ? Number(hostPort.slice(colonIdx + 1)) : NaN;
   if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
     return { ok: false, error: "invalid host or port" };
   }
 
-  const params = {};
+  const params = Object.create(null);
   for (const pair of queryStr.split("&")) {
     if (!pair) continue;
     const eqIdx = pair.indexOf("=");
     const key = eqIdx < 0 ? pair : pair.slice(0, eqIdx);
+    if (key === "rimeId" && key in params) return { ok: false, error: "Duplicate rimeId" };
     const val = eqIdx < 0 ? "" : pair.slice(eqIdx + 1);
     // application/x-www-form-urlencoded: `+` decodes to a space.
     // decodeURIComponent keeps `+` literal, so subscription providers that
@@ -3881,49 +4030,41 @@ function parseVlessUri(uri) {
     ? params.alpn.split(",").map(s => s.trim()).filter(Boolean)
     : [];
 
-  return {
-    ok: true,
-    config: {
-      protocol: "vless",
-      name: name || `${host}:${port}`,
-      address: host,
-      port,
-      uuid,
-      flow: params.flow || "",
-      network,
-      security,
-      serverName: params.sni || params.serverName || "",
-      fingerprint: params.fp || "",
-      publicKey: params.pbk || "",
-      shortId: params.sid || "",
-      spiderX: params.spx || "/",
-      alpn,
-      path: params.path || "",
-      host: params.host || "",
-      alterId: 0,
-      // gRPC: prefer explicit serviceName=, fall back to path= which some
-      // providers reuse for the gRPC service name.
-      serviceName: params.serviceName || params.path || "",
-      mode: params.mode || "",
-      authority: params.authority || "",
-      // XHTTP padding shortcut. Providers expose either
-      //   1) `xPaddingBytes=100-1000` directly, or
-      //   2) `extra={"xPaddingBytes":"100-1000",...}` JSON-encoded.
-      xPaddingBytes: params.xPaddingBytes || (() => {
-        if (!params.extra) return "";
-        try { return JSON.parse(params.extra).xPaddingBytes || ""; }
-        catch { return ""; }
-      })(),
-      // Full XHTTP extra blob — pass-through so all scMax* / noGRPCHeader /
-      // future fields reach xray verbatim. Server-side configs are picky:
-      // missing scMaxEachPostBytes etc. silently breaks stream-up handshake.
-      xhttpExtra: (() => {
-        if (!params.extra) return null;
-        try { return JSON.parse(params.extra); }
-        catch { return null; }
-      })()
-    }
+  let xhttpExtra = null;
+  if (network === "xhttp" && params.extra !== undefined) {
+    try { xhttpExtra = JSON.parse(params.extra); } catch { /* invalid */ }
+    if (!xhttpExtra) return { ok: false, error: "Invalid XHTTP extra" };
+  }
+  const config = {
+    protocol: "vless", rimeId: params.rimeId,
+    name: name || `${host}:${port}`,
+    address: host,
+    port,
+    uuid,
+    flow: params.flow || "",
+    network,
+    security,
+    serverName: params.sni || params.serverName || "",
+    fingerprint: params.fp || "",
+    publicKey: params.pbk || "",
+    shortId: params.sid || "",
+    spiderX: params.spx || "/",
+    alpn,
+    path: params.path || "",
+    host: params.host || "",
+    alterId: 0,
+    // gRPC: prefer explicit serviceName=, fall back to path= which some
+    // providers reuse for the gRPC service name.
+    serviceName: params.serviceName || params.path || "",
+    mode: params.mode || "",
+    authority: params.authority || "",
+    // XHTTP padding shortcut. Providers expose either
+    //   1) `xPaddingBytes=100-1000` directly, or
+    //   2) `extra={"xPaddingBytes":"100-1000",...}` JSON-encoded.
+    xPaddingBytes: params.xPaddingBytes || xhttpExtra?.xPaddingBytes || "",
+    xhttpExtra
   };
+  return validTransport(config) ? { ok: true, config } : { ok: false, error: "Invalid transport or rimeId" };
 }
 
 // Parse vmess:// — payload is base64-encoded JSON
@@ -3940,7 +4081,7 @@ function parseVmessUri(uri) {
     const decoded = atob(b64);
     json = JSON.parse(decoded);
   } catch (err) {
-    return { ok: false, error: `vmess decode failed: ${err.message}` };
+    return { ok: false, error: `vmess decode failed` };
   }
 
   const port = parseInt(json.port, 10);
@@ -4021,21 +4162,23 @@ function parseHysteria2Uri(uri) {
   const colonIdx = hostPort.lastIndexOf(":");
   if (colonIdx < 0) return { ok: false, error: "missing port" };
   const host = hostPort.slice(0, colonIdx).replace(/^\[|\]$/g, "");
-  const port = parseInt(hostPort.slice(colonIdx + 1), 10);
+  const port = /^\d+$/.test(hostPort.slice(colonIdx + 1)) ? Number(hostPort.slice(colonIdx + 1)) : NaN;
   if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
     return { ok: false, error: "invalid host or port" };
   }
 
-  const params = {};
+  const params = Object.create(null);
   for (const pair of queryStr.split("&")) {
     if (!pair) continue;
     const eqIdx = pair.indexOf("=");
     const key = eqIdx < 0 ? pair : pair.slice(0, eqIdx);
+    if (key === "rimeId" && key in params) return { ok: false, error: "Duplicate rimeId" };
     const val = eqIdx < 0 ? "" : pair.slice(eqIdx + 1);
     try { params[key] = decodeURIComponent(val); }
     catch { params[key] = val; }
   }
 
+  if (!validTransport({ rimeId: params.rimeId })) return { ok: false, error: "Invalid rimeId" };
   const alpn = params.alpn
     ? params.alpn.split(",").map((s) => s.trim()).filter(Boolean)
     : [];
@@ -4043,7 +4186,7 @@ function parseHysteria2Uri(uri) {
   return {
     ok: true,
     config: {
-      protocol: "hysteria2",
+      protocol: "hysteria2", rimeId: params.rimeId,
       name: name || `${host}:${port}`,
       address: host,
       port,
@@ -4076,6 +4219,7 @@ function parseHysteria2Uri(uri) {
 
 function parseSubscriptionUri(value) {
   const trimmed = String(value || "").trim();
+  if (/^masque:\/\//i.test(trimmed)) return parseMasqueUri(trimmed);
   if (/^vless:\/\//i.test(trimmed)) return parseVlessUri(trimmed);
   if (/^vmess:\/\//i.test(trimmed)) return parseVmessUri(trimmed);
   if (/^(hysteria2|hy2):\/\//i.test(trimmed)) return parseHysteria2Uri(trimmed);
@@ -4133,6 +4277,19 @@ function parseSingboxSubscriptionOutbound(outbound) {
 function parseXraySubscriptionOutbound(outbound) {
   if (!outbound || typeof outbound !== "object") return null;
   const protocol = String(outbound.protocol || "").toLowerCase();
+  if (protocol === "masque") {
+    const stream = outbound.streamSettings || {};
+    const m = stream.masqueSettings || {};
+    const tls = stream.tlsSettings || {};
+    if (m.warp || tls.allowInsecure) return null;
+    const config = normalizeProxyConfig({
+      protocol, name: outbound.tag || outbound.settings?.address, flow: "", fingerprint: tls.fingerprint || "",
+      network: stream.network || "", security: stream.security || "", address: outbound.settings?.address,
+      port: outbound.settings?.port, serverName: tls.serverName, alpn: tls.alpn,
+      authorization: m.headers?.Authorization, path: m.path || "", host: m.host || ""
+    });
+    return validTransport(config) ? config : null;
+  }
   if (!["vless", "vmess"].includes(protocol)) return null;
   const server = outbound.settings?.vnext?.[0];
   const user = server?.users?.[0];
@@ -4145,6 +4302,7 @@ function parseXraySubscriptionOutbound(outbound) {
   const tls = stream.tlsSettings || {};
   const ws = stream.wsSettings || {};
   const grpc = stream.grpcSettings || {};
+  const xhttp = stream.xhttpSettings || {};
   return normalizeProxyConfig({
     protocol,
     name: outbound.tag || `${address}:${port}`,
@@ -4159,23 +4317,49 @@ function parseXraySubscriptionOutbound(outbound) {
     shortId: reality.shortId || "",
     spiderX: reality.spiderX || "/",
     alpn: Array.isArray(tls.alpn) ? tls.alpn : [],
-    path: ws.path || "",
-    host: ws.headers?.Host || ws.headers?.host || "",
+    path: xhttp.path || ws.path || "",
+    mode: xhttp.mode || (grpc.multiMode ? "multi" : ""),
+    xhttpExtra: xhttp.extra ?? (xhttp.downloadSettings ? { downloadSettings: xhttp.downloadSettings } : null),
+    xPaddingBytes: xhttp.xPaddingBytes || "",
+    host: xhttp.host || ws.headers?.Host || ws.headers?.host || "",
     serviceName: grpc.serviceName || "",
     authority: grpc.authority || ""
   });
 }
 
-// Parse a subscription body (already base64-decoded by caller). In addition
-// to URI-per-line feeds, accept JSON exports containing URI strings, sing-box
-// outbounds or xray outbounds. Providers frequently wrap such JSON in base64.
+function decodeSubscriptionUtf8(binary) {
+  try { return decodeURIComponent(Array.from(binary, ch => "%" + ch.charCodeAt(0).toString(16).padStart(2, "0")).join("")); }
+  catch { return binary; }
+}
+
+// Both CGI and cron wrap the HTTP response in base64. The provider can
+// supply raw JSON/URIs or a second (possibly unpadded, URL-safe) layer.
+function decodeSubscriptionBody(encoded) {
+  const body = decodeSubscriptionUtf8(atob(encoded));
+  const compact = body.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return body;
+  try {
+    const decoded = decodeSubscriptionUtf8(atob(compact + "=".repeat((4 - compact.length % 4) % 4)));
+    if (/^[\[{]/.test(decoded.trim()) || /^\s*[a-z0-9]+:\/\//im.test(decoded)) return decoded;
+  } catch { /* Malformed data is handled as an unrecognised subscription. */ }
+  return body;
+}
+
+// Accept URI-per-line feeds and JSON containing URI strings or native outbounds.
 function parseSubscriptionText(rawText) {
   const configs = [];
   const errors = [];
   const seen = new Set();
+  let invalidIdentity = false;
   const addConfig = (config) => {
     if (!config) return;
-    const key = `${config.protocol}:${config.address}:${config.port}/${config.uuid || config.password || ""}`;
+    if (!validTransport(config) || (config.rimeId && seen.has(config.rimeId))) {
+      errors.push({ error: "Invalid profile or duplicate rimeId" });
+      invalidIdentity = true;
+      return;
+    }
+    if (config.rimeId) seen.add(config.rimeId);
+    const key = transportKey(config);
     if (seen.has(key)) return;
     seen.add(key);
     configs.push(config);
@@ -4184,7 +4368,10 @@ function parseSubscriptionText(rawText) {
     const result = parseSubscriptionUri(value);
     if (!result) return;
     if (result.ok) addConfig(result.config);
-    else errors.push({ line: String(value).slice(0, 80), error: result.error });
+    else {
+      if (/[?&]rimeId=/.test(value)) invalidIdentity = true;
+      errors.push({ error: "Invalid subscription URI" });
+    }
   };
   const visitJson = (value) => {
     if (typeof value === "string") {
@@ -4211,7 +4398,7 @@ function parseSubscriptionText(rawText) {
       addUri(trimmed);
     }
   }
-  return { configs, errors };
+  return { configs: invalidIdentity ? [] : configs, errors, invalidIdentity };
 }
 
 // Build xray outbound `streamSettings` from a normalized proxy config.
@@ -4240,6 +4427,7 @@ function buildStreamSettings(cfg) {
       fingerprint: cfg.fingerprint || "chrome",
       allowInsecure: false
     };
+    if (network === "xhttp" && !cfg.fingerprint) delete ss.tlsSettings.fingerprint;
     if (Array.isArray(cfg.alpn) && cfg.alpn.length) {
       ss.tlsSettings.alpn = cfg.alpn.slice();
     }
@@ -4437,9 +4625,9 @@ function normalizeProxyEntry(entry) {
   if (!entry || typeof entry !== "object") return null;
   const config = normalizeProxyConfig(entry.config);
   config.port = sanitizeProxyPort(config.port);
-  // vless/vmess authenticate by uuid; hysteria2 by password. Accept either.
-  const hasAuth = config.uuid || config.password;
-  if (!config.address || !hasAuth || !config.port) return null;
+  const hasAuth = config.protocol === "masque" ? config.authorization
+    : config.protocol === "hysteria2" ? config.password : config.uuid;
+  if (!validTransport(config) || !config.address || !hasAuth || !config.port) return null;
   return {
     id: sanitizeId(entry.id, "proxy"),
     name: String(entry.name || config.address || "Unnamed"),
@@ -4499,7 +4687,7 @@ function normalizeProfile(profile) {
   // Migration: if proxies[] is empty but legacy proxyConfig has real fields,
   // create proxies[0] from legacy. Idempotent — running again no-ops since
   // the migrated proxy is already present.
-  if (proxies.length === 0 && legacy.address && legacy.uuid) {
+  if (proxies.length === 0 && legacy.address && (legacy.uuid || legacy.password || legacy.authorization) && validTransport(legacy)) {
     proxies.push({
       id: `proxy-${newId()}`,
       name: legacy.address || "Legacy",
@@ -4514,7 +4702,7 @@ function normalizeProfile(profile) {
     activeProxyId = null;
   }
   if (!activeProxyId && proxies.length) {
-    activeProxyId = proxies[0].id;
+    activeProxyId = firstAvailable(proxies);
   }
 
   return {
@@ -4541,7 +4729,10 @@ function getActiveProxyConfig(profile) {
     const active = proxies.find((p) => p.id === profile.activeProxyId);
     if (active && active.config) return normalizeProxyConfig(active.config);
   }
-  if (proxies.length && proxies[0].config) return normalizeProxyConfig(proxies[0].config);
+  if (proxies.length) {
+    const id = firstAvailable(proxies);
+    return normalizeProxyConfig(proxies.find(p => p.id === id)?.config || proxies[0].config);
+  }
   return normalizeProxyConfig(profile.proxyConfig);
 }
 
