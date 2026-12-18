@@ -24,7 +24,7 @@
 - политику Keenetic `xkeen` для выбора устройств;
 - `iptables` для перехвата `TCP` и `UDP` устройств из `xkeen`;
 - `xray` для маршрутизации `TCP` через активный ключ или `direct`;
-- `sing-box` для маршрутизации `UDP`: либо через xray SS-relay (для xray-протоколов), либо напрямую через свой outbound (для `hysteria2`).
+- `sing-box` для перехвата UDP. Обычно он передаёт пакеты в Xray через SS-relay. В режиме совместимости Hysteria2 он сам устанавливает соединение с сервером.
 
 Текущая живая модель runtime:
 
@@ -63,14 +63,15 @@
 | **VLESS** | `tcp`, `ws`, `grpc`, `xhttp` | `reality`, `tls`, `none` | xray |
 | **MASQUE CONNECT-IP** | HTTP/2 или HTTP/3 | TLS, HTTP Basic | Xray с поддержкой MASQUE, без Mux |
 | **VMess** | `tcp`, `ws`, `grpc` | `tls`, `reality`, `none` | xray |
-| **Hysteria2** (`hy2://` тоже) | `quic` (UDP) | `tls`, obfs (Salamander), pinSHA256 | sing-box, xray ходит SOCKS5'ом в sing-box на `127.0.0.1:61225` |
+| **Hysteria2** (`hy2://` тоже) | `quic` (UDP) | `tls`, obfs (Salamander), pinSHA256 | Xray напрямую. Для старых ядер и `insecure=1` — sing-box через локальный SOCKS5 |
 
 Особенности:
 
 - **XHTTP** поддерживает HTTP/2, HTTP/3 и Split с раздельными настройками отправки и получения. Для Split требуются оба направления. В панели видны ALPN и режим отправки.
 - **MASQUE** доступен после проверки установленного ядра. Подписка может содержать оба варианта даже на старом Xray. [Выбор профиля, диагностика и обновление Xray на ARM64](docs/xkeen-manager-ui.md#транспорт-и-ядро-xray).
 - **gRPC** покрывает `serviceName`, `mode` (`multi`/`gun`), `authority` и `alpn`.
-- **Hysteria2** работает через bridge-схему: xray-outbound `vless-reality` подменяется на SOCKS5 в локальный mixed-inbound sing-box (`127.0.0.1:61225`), а sing-box уже держит реальный hysteria2 outbound. UDP-TPROXY на 61221 в sing-box тоже терминируется в hysteria2 напрямую.
+- **Hysteria2**. При сохранении панель проверяет поддержку протокола в установленном Xray через `run -test`. Если проверка прошла, Xray сам подключается к серверу. Локальный SOCKS5 на `127.0.0.1:61225` не нужен. UDP по-прежнему перехватывает sing-box и передаёт в Xray через SS-relay.
+- Если ядро не поддерживает Hysteria2 или в ключе указано `insecure=1`, сохраняется прежняя схема через sing-box. После обновления нажми «Сохранить и применить», чтобы пересобрать конфигурацию активного ключа.
 
 ### Подписки
 
@@ -425,10 +426,10 @@ ANTIGOBLIN_FORCE=1 sh install.sh
 
 Из него UI/backend генерируют (и каждый Save+Apply перезаписывает):
 
-- `/opt/etc/xray/configs/04_outbounds.json` — outbound активного ключа. Для `hysteria2` это SOCKS5 в локальный sing-box.
+- `/opt/etc/xray/configs/04_outbounds.json` — активный outbound. Для Hysteria2 используется `hysteria` версии 2 или `socks` в режиме совместимости.
 - `/opt/etc/xray/configs/05_routing.json` — правила маршрутизации UI-групп.
 - `/opt/etc/xray/dat/geoip.dat`, `/opt/etc/xray/dat/geosite.dat` — проверенные Geo-базы Xray; рядом хранится одна backup-пара предыдущей версии.
-- `/opt/etc/sing-box/xkeen.json` — для xray-протоколов это TPROXY+SS-relay; для `hysteria2` это TPROXY+mixed-inbound+hysteria2-outbound.
+- `/opt/etc/sing-box/xkeen.json` — TPROXY и SS-relay. В режиме совместимости Hysteria2 используются TPROXY, mixed-inbound и hysteria2-outbound.
 
 Перед каждой записью бэкенд сохраняет копию с суффиксом `.bak-ui-<timestamp>` — откатить руками можно `cp`-ом.
 
@@ -576,8 +577,8 @@ Install-Module Posh-SSH -Scope CurrentUser -Force
 
 | Компонент | Роль в `AntiGoblin` | Лицензия |
 |-----------|----------------------|----------|
-| [XTLS/Xray-core](https://github.com/XTLS/Xray-core) | TCP transparent proxy на `:61219`. Outbound зависит от активного ключа: VLESS/VMess через любой из `tcp`/`ws`/`grpc`/`xhttp` поверх `reality`/`tls`/`none`; для `hysteria2` xray ходит SOCKS5'ом в локальный sing-box. Локальный Shadowsocks-relay для xray-протокольных UDP. | MPL-2.0 |
-| [SagerNet/sing-box](https://github.com/SagerNet/sing-box) | TPROXY UDP inbound на `:61221` для точечных IP/voice и full-tunnel, отдельный `:61222` для selective QUIC/GeoSite. Для xray-протокольных ключей релит UDP в xray на `:62640`; для `hysteria2` хостит mixed-inbound на `127.0.0.1:61225` для TCP-моста и сам терминирует hysteria2-outbound. | GPL-3.0 |
+| [XTLS/Xray-core](https://github.com/XTLS/Xray-core) | TCP transparent proxy на `:61219`. Outbound зависит от активного ключа: VLESS/VMess через любой из `tcp`/`ws`/`grpc`/`xhttp` поверх `reality`/`tls`/`none`; для Hysteria2 используется нативный outbound или локальный SOCKS5 в режиме совместимости. Локальный Shadowsocks-relay для xray-протокольных UDP. | MPL-2.0 |
+| [SagerNet/sing-box](https://github.com/SagerNet/sing-box) | TPROXY UDP inbound на `:61221` для точечных IP/voice и full-tunnel, отдельный `:61222` для selective QUIC/GeoSite. Для xray-протокольных ключей релит UDP в xray на `:62640`; только в режиме совместимости Hysteria2 открывает mixed-inbound на `127.0.0.1:61225` для TCP-моста и сам терминирует hysteria2-outbound. | GPL-3.0 |
 | [Entware](https://github.com/Entware/Entware) | Linux-окружение `/opt` на роутере: `opkg`, базовые утилиты, init-инфраструктура. | GPL-2.0 |
 | [uhttpd_kn](https://github.com/Entware/Entware/tree/master/sources/uhttpd_kn) | HTTP-сервер, на котором живёт UI на порту `:8899`. | ISC |
 | [iptables](https://www.netfilter.org/projects/iptables/) + [ipset](https://ipset.netfilter.org/) | Mark-based selective routing для устройств политики `xkeen`. | GPL-2.0 |

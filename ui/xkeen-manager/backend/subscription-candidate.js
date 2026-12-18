@@ -31,7 +31,7 @@
   globalThis.clearTimeout = () => {};
   globalThis.fetch = () => Promise.reject(new Error("headless fetch disabled"));
   globalThis.AbortController = class { constructor() { this.signal = {}; } abort() {} };
-  const source = readText(appPath) + "\n;globalThis.__agBuilders={buildOutboundsDocument,buildSingboxDocument,buildRoutingDocument};";
+  const source = readText(appPath) + "\n;globalThis.__agBuilders={buildProxyDocuments,buildRoutingDocument};";
   globalThis.eval(source);
 
   const state = JSON.parse(readText(statePath));
@@ -43,8 +43,11 @@
     ? profile.muxConfig
     : { mode: "off" };
   profile.activeProxyId = proxyId;
-  writeText(`${outputDir}/outbounds.json`, JSON.stringify(__agBuilders.buildOutboundsDocument(profile), null, 2) + "\n");
-  writeText(`${outputDir}/singbox.json`, JSON.stringify(__agBuilders.buildSingboxDocument(profile), null, 2) + "\n");
+  const nativeHy2 = (isNode ? process.env.XKEEN_NATIVE_HY2 : std.getenv("XKEEN_NATIVE_HY2")) === "1";
+  const docs = __agBuilders.buildProxyDocuments(profile, nativeHy2);
+  writeText(`${outputDir}/outbounds.json`, JSON.stringify(docs.outbounds, null, 2) + "\n");
+  writeText(`${outputDir}/singbox.json`, JSON.stringify(docs.singbox, null, 2) + "\n");
   writeText(`${outputDir}/routing.json`, JSON.stringify(__agBuilders.buildRoutingDocument(profile), null, 2) + "\n");
-  writeText(`${outputDir}/candidate.json`, JSON.stringify({ id: proxy.id, protocol: proxy.config.protocol || "vless" }) + "\n");
+  const testVia = docs.outbounds.outbounds[0].protocol === "socks" ? "singbox" : "xray";
+  writeText(`${outputDir}/candidate.json`, JSON.stringify({ id: proxy.id, protocol: proxy.config.protocol || "vless", testVia }) + "\n");
 })();

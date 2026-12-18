@@ -58,3 +58,13 @@ echo '{"outbounds":[{"tag":"vless-reality","protocol":"socks"}]}' > "$live"
 echo '{"outbounds":[{"tag":"proxy","type":"hysteria2","server":"hy.test","server_port":443}]}' > "$fix/opt/etc/sing-box/xkeen.json"
 request GET health '.vpnTunnel.host=="hy.test" and .vpnTunnel.transport=="udp" and .vpnTunnel.total==1'
 echo 'PASS CGI health, applied tunnel, old core rejection, authenticated SOCKS probe and Hy2'
+
+# Probe the actual runtime helper against the simulated old and new parsers.
+sed -n '/^xkeen_hysteria_supported() {$/,/^}$/p' "$root/ui/xkeen-manager/backend/xkeen-runtime.sh" >> "$fix/opt/share/xkeen-manager/api/xkeen-runtime.sh"
+touch "$fix/old"
+request GET hy2-support '.ok and .supported==false'
+rm "$fix/old"
+request GET hy2-support '.ok and .supported'
+echo '{"outbounds":[{"tag":"vless-reality","protocol":"hysteria","settings":{"version":2,"address":"native.test","port":443}}]}' > "$live"
+request GET health '.vpnTunnel.protocol=="hysteria" and .vpnTunnel.host=="native.test" and .vpnTunnel.transport=="udp" and .vpnTunnel.total==1'
+echo 'PASS native Hy2 capability and Xray UDP health'
