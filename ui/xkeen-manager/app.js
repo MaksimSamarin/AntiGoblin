@@ -1630,10 +1630,10 @@ function bindTopLevel() {
     try {
       const selected = getActiveProxyConfig(getActiveProfile());
       if (!canActivate(selected)) throw new Error(T.masqueDisabled);
-      buildOutboundsDocument(getActiveProfile());
+      const docs = await prepareProxyDocuments(getActiveProfile());
       step = currentApplyStep = "state"; renderApplyStatus(); await saveRemoteState();
-      step = currentApplyStep = "outbounds"; renderApplyStatus(); await saveRemoteOutbounds();
-      step = currentApplyStep = "sing-box"; renderApplyStatus(); await saveRemoteSingbox();
+      step = currentApplyStep = "outbounds"; renderApplyStatus(); await saveRemoteOutbounds(docs.outbounds);
+      step = currentApplyStep = "sing-box"; renderApplyStatus(); await saveRemoteSingbox(docs.singbox);
       step = "routing";
       currentApplyStep = step; renderApplyStatus();
       // Routing apply is the heaviest CGI call in the pipeline: validate the
@@ -1692,28 +1692,24 @@ async function saveRemoteState() {
   await parseResponseOrThrow(stateResponse);
 }
 
-async function saveRemoteOutbounds() {
-  const profile = getActiveProfile();
-  if (!profile) throw new Error("active profile missing");
+async function saveRemoteOutbounds(outbounds) {
   const outboundsResponse = await fetchWithTimeout(OUTBOUNDS_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=utf-8"
     },
-    body: JSON.stringify(buildOutboundsDocument(profile))
+    body: JSON.stringify(outbounds)
   });
   await parseResponseOrThrow(outboundsResponse);
 }
 
-async function saveRemoteSingbox() {
-  const profile = getActiveProfile();
-  if (!profile) throw new Error("active profile missing");
+async function saveRemoteSingbox(singbox) {
   const response = await fetchWithTimeout(SINGBOX_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=utf-8"
     },
-    body: JSON.stringify(buildSingboxDocument(profile))
+    body: JSON.stringify(singbox)
   }, SINGBOX_APPLY_TIMEOUT_MS);
   await parseResponseOrThrow(response);
 }
@@ -2295,6 +2291,7 @@ async function restartService(svc) {
 async function probeProxy(config) {
   if (!canActivate(config)) throw new Error(T.masqueDisabled);
   const tunnel = config.network === "xhttp" || config.protocol === "masque" || config.protocol === "hysteria2";
+  const docs = tunnel ? await prepareProxyDocuments(getActiveProfile()) : null;
   const response = await fetchWithTimeout(PROBE_URL, {
     method: "POST",
     headers: {
@@ -2303,8 +2300,8 @@ async function probeProxy(config) {
     body: JSON.stringify({
       address: config.address,
       port: Number(config.port),
-      tunnel: tunnel ? buildOutboundsDocument(getActiveProfile()).outbounds[0] : undefined,
-      hy2: config.protocol === "hysteria2" ? buildSingboxDocument(getActiveProfile()).outbounds[0] : undefined
+      tunnel: docs?.outbounds.outbounds[0],
+      hy2: docs?.singbox.outbounds.find(item => item.type === "hysteria2")
     })
   });
   return await parseResponseOrThrow(response);
@@ -3039,10 +3036,10 @@ function renderProxyConfig(profile) {
 }
 
 function renderMuxConfig(profile) {
-  const masque = getActiveProxyConfig(profile).protocol === "masque";
+  const noMux = ["masque", "hysteria2"].includes(getActiveProxyConfig(profile).protocol);
   const config = normalizeMuxConfig(profile.muxConfig);
-  if (masque) config.mode = "off";
-  if (els.muxMode) els.muxMode.disabled = masque;
+  if (noMux) config.mode = "off";
+  if (els.muxMode) els.muxMode.disabled = noMux;
   if (els.muxMode) els.muxMode.value = config.mode;
   if (els.muxUdp443) els.muxUdp443.value = config.xudpProxyUDP443;
   if (els.muxXudpConcurrency) els.muxXudpConcurrency.value = config.xudpConcurrency;
@@ -3673,13 +3670,65 @@ function deleteSubscription(subId) {
   renderProxiesPanel(profile);
 }
 
-// Localhost port where sing-box exposes a mixed (SOCKS5) inbound for xray to
-// forward TCP traffic into when the active proxy is hysteria2. xray treats
-// the relay as a normal SOCKS5 upstream; sing-box does the real tunneling.
+// Only the compatibility path needs a mixed inbound on loopback.
 const SINGBOX_XRAY_RELAY_PORT = 61225;
 const SINGBOX_QUIC_TPROXY_PORT = 61222;
 
-function buildOutboundsDocument(profile) {
+// Ask once per apply/probe. Do not start a second Xray parser on every health poll.
+async function prepareProxyDocuments(profile) {
+  const config = getActiveProxyConfig(profile);
+  let supported = false;
+  if (config.protocol === "hysteria2" && !config.insecure) {
+    const response = await fetchWithTimeout("./api/routing.cgi?kind=hy2-support", { cache: "no-store" });
+    supported = (await parseResponseOrThrow(response)).supported === true;
+  }
+  return buildProxyDocuments(profile, supported);
+}
+
+// The browser and the failover worker must select the same path for both files.
+function buildProxyDocuments(profile, supported) {
+  const config = getActiveProxyConfig(profile);
+  const nativeHy2 = supported && config.protocol === "hysteria2" && !config.insecure
+    && (!config.obfs || config.obfs === "salamander");
+  return {
+    outbounds: buildOutboundsDocument(profile, nativeHy2),
+    singbox: buildSingboxDocument(profile, nativeHy2)
+  };
+}
+
+function hy2PinHex(value) {
+  const pin = String(value).trim();
+  if (/^(?:[a-f0-9]{2}:){31}[a-f0-9]{2}$|^[a-f0-9]{64}$/i.test(pin)) {
+    return pin.replace(/:/g, "").toLowerCase();
+  }
+  if (!/^[a-zA-Z0-9+/_-]{43}=?$/.test(pin)) throw new Error("Invalid Hy2 pinSHA256");
+  const raw = atob(pin.replace(/-/g, "+").replace(/_/g, "/"));
+  if (raw.length !== 32) throw new Error("Invalid Hy2 pinSHA256");
+  return Array.from(raw, ch => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
+function buildHysteriaOutbound(config) {
+  const tlsSettings = {
+    serverName: config.serverName || config.address,
+    alpn: config.alpn?.length ? config.alpn : ["h3"]
+  };
+  if (config.pinSHA256) tlsSettings.pinnedPeerCertSha256 = hy2PinHex(config.pinSHA256);
+  const streamSettings = {
+    network: "hysteria", security: "tls", tlsSettings,
+    hysteriaSettings: { version: 2, auth: config.password }
+  };
+  if (config.obfs === "salamander") {
+    if (!config.obfsPassword) throw new Error("Missing Salamander password");
+    streamSettings.finalmask = { udp: [{ type: "salamander", settings: { password: config.obfsPassword } }] };
+  }
+  return {
+    tag: "vless-reality", protocol: "hysteria",
+    settings: { address: config.address, port: Number(config.port), version: 2 },
+    streamSettings
+  };
+}
+
+function buildOutboundsDocument(profile, nativeHy2 = false) {
   const config = getActiveProxyConfig(profile);
   const protocol = (config.protocol || "vless").toLowerCase();
 
@@ -3697,9 +3746,10 @@ function buildOutboundsDocument(profile) {
     }, { protocol: "freedom", tag: "direct" }] };
   }
 
-  // Hysteria2 is not xray-native. We keep the "vless-reality" tag (routing
-  // rules reference it everywhere) but route the outbound through sing-box
-  // via SOCKS5. sing-box owns the real hysteria2 outbound.
+  if (nativeHy2) {
+    return { outbounds: [buildHysteriaOutbound(config), { protocol: "freedom", tag: "direct" }] };
+  }
+  // Old cores and profiles requiring insecure TLS keep the sing-box bridge.
   if (protocol === "hysteria2") {
     return {
       outbounds: [
@@ -3748,13 +3798,8 @@ function buildOutboundsDocument(profile) {
   };
 }
 
-// Build the sing-box config that matches the currently selected proxy.
-// - For vless/vmess (xray-native): keeps the existing shape (UDP TPROXY ->
-//   shadowsocks-relay -> xray). xray does the real tunneling.
-// - For hysteria2: adds a mixed inbound on 127.0.0.1:SINGBOX_XRAY_RELAY_PORT
-//   (so xray can SOCKS into us) and a hysteria2 outbound to the server.
-//   All routes terminate at hysteria2.
-function buildSingboxDocument(profile) {
+// Native Hy2 uses the same UDP relay into Xray as VLESS and VMess.
+function buildSingboxDocument(profile, nativeHy2 = false) {
   const config = getActiveProxyConfig(profile);
   const protocol = (config.protocol || "vless").toLowerCase();
 
@@ -3783,7 +3828,7 @@ function buildSingboxDocument(profile) {
     }
   };
 
-  if (protocol === "hysteria2") {
+  if (protocol === "hysteria2" && !nativeHy2) {
     base.inbounds.push({
       type: "mixed",
       tag: "xray-relay",
@@ -3841,7 +3886,7 @@ function extractProxyConfig(doc) {
 function extractMuxConfig(doc) {
   const outbound = (doc?.outbounds || []).find((item) => item.tag === "vless-reality");
   if (!outbound) return null;
-  if (outbound.protocol === "masque") return null;
+  if (outbound.protocol === "masque" || outbound.protocol === "hysteria") return null;
   return normalizeMuxConfig(outbound.mux || {});
 }
 
@@ -3873,7 +3918,7 @@ function createDefaultProxyConfig() {
     // shortcut so older keys still work, but the full extra wins when set.
     xPaddingBytes: "",
     xhttpExtra: null,
-    // Hysteria2-specific (UDP/QUIC protocol, NOT xray-native)
+    // Hysteria2 (QUIC over UDP)
     password: "",         // auth secret (vless/vmess use uuid, hy2 uses password)
     obfs: "",             // "salamander" or empty
     obfsPassword: "",
@@ -4222,7 +4267,6 @@ function parseVmessUri(uri) {
 // Parse a hysteria2:// or hy2:// URI.
 // Format: hysteria2://password@host:port?sni=...&obfs=salamander&obfs-password=...
 //                                          &insecure=0|1&pinSHA256=...&alpn=h3#name
-// Hysteria2 is UDP/QUIC, not xray-native — applying it requires sing-box.
 // Phase A only parses + displays; activation is gated separately.
 function parseHysteria2Uri(uri) {
   if (typeof uri !== "string") return { ok: false, error: "not a string" };
@@ -4372,6 +4416,23 @@ function parseSingboxSubscriptionOutbound(outbound) {
 function parseXraySubscriptionOutbound(outbound) {
   if (!outbound || typeof outbound !== "object") return null;
   const protocol = String(outbound.protocol || "").toLowerCase();
+  if (protocol === "hysteria") {
+    const { address, port, version } = outbound.settings || {};
+    const stream = outbound.streamSettings || {};
+    const tls = stream.tlsSettings || {};
+    const hy = stream.hysteriaSettings || {};
+    const masks = stream.finalmask?.udp || [];
+    if (version !== 2 || hy.version !== 2 || !validEndpoint(address, port)
+        || stream.network !== "hysteria" || stream.security !== "tls" || tls.allowInsecure
+        || typeof hy.auth !== "string" || !hy.auth || !Array.isArray(masks) || masks.length > 1
+        || (masks.length && (masks[0]?.type !== "salamander" || !masks[0].settings?.password))) return null;
+    return normalizeProxyConfig({
+      protocol: "hysteria2", name: outbound.tag || address, address, port, password: hy.auth,
+      flow: "", network: "udp", security: "tls", serverName: tls.serverName || address,
+      alpn: Array.isArray(tls.alpn) ? tls.alpn : ["h3"], pinSHA256: tls.pinnedPeerCertSha256 || "",
+      obfs: masks[0]?.type || "", obfsPassword: masks[0]?.settings.password || ""
+    });
+  }
   if (protocol === "masque") {
     const stream = outbound.streamSettings || {};
     const m = stream.masqueSettings || {};

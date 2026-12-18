@@ -200,7 +200,7 @@ get_xray_remote_endpoint() {
 
   if command -v jq >/dev/null 2>&1 && [ -f "$XRAY_CONF_DIR/04_outbounds.json" ]; then
     # FIN_WAIT and TCP conntrack cleanup are meaningful only on the TCP leg.
-    XRAY_ALPN="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.tlsSettings.alpn[0] // ""' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
+    XRAY_ALPN="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | if .protocol == "hysteria" then "h3" else .streamSettings.tlsSettings.alpn[0] // "" end' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
     if [ "$XRAY_ALPN" = h3 ]; then
       XRAY_REMOTE_HOST="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.xhttpSettings.extra.downloadSettings | select(.tlsSettings.alpn[0]=="h2") | .address // empty' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"
       XRAY_REMOTE_PORT="$(jq -r '.outbounds[]? | select(.tag == "vless-reality") | .streamSettings.xhttpSettings.extra.downloadSettings.port // 0' "$XRAY_CONF_DIR/04_outbounds.json" 2>/dev/null)"

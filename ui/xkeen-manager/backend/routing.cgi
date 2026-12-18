@@ -270,6 +270,9 @@ get_kind() {
     kind=probe|*'&kind=probe'|kind=probe'&'*)
       printf 'probe'
       ;;
+    kind=hy2-support|*'&kind=hy2-support'|kind=hy2-support'&'*)
+      printf 'hy2-support'
+      ;;
     kind=health|*'&kind=health'|kind=health'&'*)
       printf 'health'
       ;;
@@ -429,7 +432,7 @@ emit_health() {
     VPN_ALPN="$(jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.tlsSettings.alpn[0] // ""' "$OUTBOUNDS_PATH" 2>/dev/null)"
     VPN_DOWNLOAD="$(jq -r '.outbounds[]?|select(.tag=="vless-reality")|.streamSettings.xhttpSettings.extra.downloadSettings
       | select(.address != null) | "↓ " + .address + ":" + (.port|tostring) + " " + .tlsSettings.alpn[0]' "$OUTBOUNDS_PATH" 2>/dev/null)"
-    [ "$VPN_ALPN" != h3 ] || VPN_TRANSPORT=udp
+    if [ "$VPN_PROTOCOL" = hysteria ] || [ "$VPN_ALPN" = h3 ]; then VPN_TRANSPORT=udp; fi
     VPN_HOST="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].address // .settings.address // ""' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
     VPN_PORT="$(/opt/bin/jq -r '.outbounds[]?|select(.tag=="vless-reality")|.settings.vnext[0].port // .settings.port // 0' /opt/etc/xray/configs/04_outbounds.json 2>/dev/null | head -1)"
   fi
@@ -1210,6 +1213,14 @@ case "$REQUEST_METHOD" in
     fi
     if [ "$KIND" = "outbounds" ]; then
       emit_file "$OUTBOUNDS_PATH"
+    fi
+    if [ "$KIND" = "hy2-support" ]; then
+      if xkeen_hysteria_supported; then
+        json_ok '{"ok":true,"supported":true}'
+      else
+        json_ok '{"ok":true,"supported":false}'
+      fi
+      exit 0
     fi
     if [ "$KIND" = "health" ]; then
       emit_health

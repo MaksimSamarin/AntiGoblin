@@ -15,6 +15,7 @@ printf '%s  %s\n' "$BIN_SHA" "$work/xray" | sha256sum -c -
 chmod 700 "$work/xray"
 "$work/xray" version
 node tests/transport-profiles.js --pinned "$work/xray"
+node tests/native-hy2.js "$work/xray"
 python3 - "$work/xray" <<'PY'
 import json, socket, subprocess, sys, time
 cfg = {"inbounds": []}
