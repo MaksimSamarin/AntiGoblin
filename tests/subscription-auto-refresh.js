@@ -66,16 +66,18 @@ const scheduled = text => ({
   profileId: "profile-1", subId: "sub-1", now: 4000, ok: true,
   bodyBase64: Buffer.from(Buffer.from(text).toString("base64")).toString("base64")
 });
-const recovered = run(baseState(), scheduled(mixed));
+const recovered = run(baseState(), { ...scheduled(mixed), updateIntervalHours: 12 });
 const restored = recovered.profiles[0];
 if (restored.activeProxyId !== "active" || restored.proxies.length !== 4 ||
     restored.proxies.filter(p => p.config.protocol === "hysteria2" && p.config.port === 443).length !== 3) {
   throw new Error("scheduled refresh lost root-path Hysteria2 URIs");
 }
 restored.activeProxyId = restored.proxies[2].id;
-const updated = run(recovered, scheduled(mixed.replaceAll("443/", "443"))).profiles[0];
+const updated = run(recovered, { ...scheduled(mixed.replaceAll("443/", "443")), updateIntervalHours: 0 }).profiles[0];
 if (!updated.proxies.some(p => p.id === restored.activeProxyId && !p.stale)) throw new Error("path changed the active key");
-const partial = run(recovered, scheduled(mixed.replace("443/", "443bad/"))).profiles[0];
+if (updated.subscriptions[0].updateIntervalHours !== 0) throw new Error("missing interval did not clear override");
+const partial = run(recovered, { ...scheduled(mixed.replace("443/", "443bad/")), updateIntervalHours: 3 }).profiles[0];
+if (partial.subscriptions[0].updateIntervalHours !== 12) throw new Error("partial refresh changed interval");
 if (JSON.stringify(partial.proxies) !== JSON.stringify(restored.proxies) ||
     !partial.subscriptions[0].lastError || partial.subscriptions[0].lastError.includes("example")) {
   throw new Error("partial parse must preserve previous keys and report a safe error");
