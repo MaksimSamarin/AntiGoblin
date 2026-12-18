@@ -499,7 +499,11 @@ const LOCALES = {
     subHwidShow: "Показать ID",
     subHwidHide: "Скрыть ID",
     subHwidError: "Не удалось получить ID роутера.",
-    subAutoRefresh: "\u0410\u0432\u0442\u043e\u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435, 6 \u0447",
+    subAutoRefresh: "Автообновление · {n} ч",
+    subProviderInterval: "Автообновление по расписанию провайдера · {n} ч",
+    subIntervalPending: "Интервал определится при следующей проверке",
+    subRefreshDue: "При следующей проверке",
+    subRefreshAt: "Следующее обновление — {time}",
     subAutoFailover: "\u0421\u043c\u0435\u043d\u0438\u0442\u044c, \u0435\u0441\u043b\u0438 \u0441\u0435\u0440\u0432\u0435\u0440 \u043f\u0440\u043e\u043f\u0430\u043b / \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442",
     subAutoRefreshEnabled: "\u0410\u0432\u0442\u043e\u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e. \u041d\u0430\u0436\u043c\u0438 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c\u00bb, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u0434\u0430\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0443 \u0440\u043e\u0443\u0442\u0435\u0440\u0443.",
     subRefreshAddedFmt: "+{n} \u043d\u043e\u0432\u044b\u0445",
@@ -755,7 +759,11 @@ const LOCALES = {
     subHwidShow: "Show ID",
     subHwidHide: "Hide ID",
     subHwidError: "Could not read the router ID.",
-    subAutoRefresh: "Auto-refresh, 6h",
+    subAutoRefresh: "Auto-refresh · {n}h",
+    subProviderInterval: "Provider auto-refresh · {n}h",
+    subIntervalPending: "Checking the interval on the next refresh",
+    subRefreshDue: "Due at the next check",
+    subRefreshAt: "Next refresh at {time}",
     subAutoFailover: "Switch if server disappears / fails",
     subAutoRefreshEnabled: "Auto-refresh enabled. Click Save to persist the setting on the router.",
     subRefreshAddedFmt: "+{n} new",
@@ -3165,6 +3173,27 @@ async function handleHwidClick(event) {
   }
 }
 
+function subscriptionSchedule(sub, now = Date.now()) {
+  const provider = normalizeUpdateIntervalHours(sub.updateIntervalHours);
+  const managed = provider !== 0;
+  const hours = provider === null ? 1 : provider || normalizeUpdateIntervalHours(sub.autoRefreshIntervalHours) || 6;
+  const label = provider === null ? T.subIntervalPending
+    : formatMessage(managed ? T.subProviderInterval : T.subAutoRefresh, { n: hours });
+  const enabled = managed || sub.autoRefresh === true;
+  const due = Math.max(sub.lastFetched || 0, sub.lastRefreshAttempt || 0) + hours * 3600000;
+  let next = "";
+  if (enabled) {
+    next = T.subRefreshDue;
+    if (due > now) {
+      const time = new Date(due).toLocaleString(currentLang === "en" ? "en-US" : "ru-RU", {
+        day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+      });
+      next = formatMessage(T.subRefreshAt, { time });
+    }
+  }
+  return { managed, enabled, label, next };
+}
+
 function renderSubscriptionsList(profile) {
   if (!els.subscriptionsList) return;
   els.subscriptionsList.innerHTML = "";
@@ -3191,6 +3220,7 @@ function renderSubscriptionsList(profile) {
     const isRevealed = revealedSubs.has(sub.id);
     const isBusy = refreshingSubs.has(sub.id);
     const urlDisplay = isRevealed ? sub.url : maskUrl(sub.url);
+    const schedule = subscriptionSchedule(sub);
     li.innerHTML = `
       <div class="card-main">
         <div class="card-title">${escapeHtml(sub.name)}</div>
@@ -3200,12 +3230,13 @@ function renderSubscriptionsList(profile) {
           <span>${formatLastFetched(sub.lastFetched)}</span>
         </div>
         <div class="card-url${isRevealed ? " revealed" : ""}" title="${escapeHtml(isRevealed ? sub.url : T.subRevealHint)}">${escapeHtml(urlDisplay)}</div>
-        <label class="subscription-auto-toggle">
+        ${schedule.managed ? `<div class="card-meta">${escapeHtml(schedule.label)}</div>` : `<label class="subscription-auto-toggle">
           <input type="checkbox" data-act="toggle-auto-refresh" data-id="${sub.id}"${sub.autoRefresh ? " checked" : ""}>
-          <span>${escapeHtml(T.subAutoRefresh)}</span>
-        </label>
+          <span>${escapeHtml(schedule.label)}</span>
+        </label>`}
+        ${schedule.next ? `<div class="card-meta">${escapeHtml(schedule.next)}</div>` : ""}
         <label class="subscription-auto-toggle">
-          <input type="checkbox" data-act="toggle-auto-failover" data-id="${sub.id}"${sub.autoFailover ? " checked" : ""}${sub.autoRefresh ? "" : " disabled"}>
+          <input type="checkbox" data-act="toggle-auto-failover" data-id="${sub.id}"${sub.autoFailover ? " checked" : ""}${schedule.enabled ? "" : " disabled"}>
           <span>${escapeHtml(T.subAutoFailover)}</span>
         </label>
         ${subscriptionHwidControl(sub.id, sub.sendHwid === true, isBusy)}
@@ -3231,10 +3262,9 @@ const revealedTimers = new Map();
 function toggleSubscriptionAutoRefresh(subId, enabled) {
   const profile = getActiveProfile();
   const sub = (profile?.subscriptions || []).find((item) => item.id === subId);
-  if (!sub) return;
+  if (!sub || normalizeUpdateIntervalHours(sub.updateIntervalHours) !== 0) return;
   sub.autoRefresh = !!enabled;
   if (!enabled) sub.autoFailover = false;
-  sub.autoRefreshIntervalHours = 6;
   persistState();
   if (enabled) showToast(T.subAutoRefreshEnabled, { kind: "info", ttl: 5000 });
   renderSubscriptionsList(profile);
@@ -3244,7 +3274,7 @@ function toggleSubscriptionAutoFailover(subId, enabled) {
   const profile = getActiveProfile();
   const sub = (profile?.subscriptions || []).find((item) => item.id === subId);
   if (!sub) return;
-  sub.autoFailover = !!enabled && sub.autoRefresh === true;
+  sub.autoFailover = !!enabled && subscriptionRefreshEnabled(sub);
   persistState();
 }
 
@@ -3510,7 +3540,9 @@ async function fetchSubscriptionViaBackend(url, sendHwid = false) {
   });
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || `fetch failed (${res.status})`);
-  return parseSubscriptionText(decodeSubscriptionBody(data.raw));
+  const result = parseSubscriptionText(decodeSubscriptionBody(data.raw));
+  result.updateIntervalHours = normalizeUpdateIntervalHours(data.updateIntervalHours);
+  return result;
 }
 
 async function saveSubscription() {
@@ -3555,6 +3587,7 @@ async function saveSubscription() {
       autoRefresh: false,
       autoFailover: false,
       autoRefreshIntervalHours: 6,
+      updateIntervalHours: result.updateIntervalHours,
       lastFetched: Date.now(),
       lastError: null
     };
@@ -3628,6 +3661,8 @@ async function refreshSubscription(subId) {
     const { added, kept, removed, activeRemoved } = mergeSubscription(profile, subId, result.configs, () => "proxy-" + newId());
     const activeLostMessage = activeRemoved ? " · " + T.staleActive : "";
     sub.lastFetched = Date.now();
+    sub.updateIntervalHours = result.updateIntervalHours;
+    if (!subscriptionRefreshEnabled(sub)) sub.autoFailover = false;
     sub.lastRefreshStats = { added, kept, removed };
     sub.lastError = activeRemoved ? T.staleActive : null;
     persistState();
@@ -3901,6 +3936,18 @@ function isMuxConfigEmpty(config) {
     && (config.tcpConcurrency == null || config.tcpConcurrency === d.tcpConcurrency)
     && (config.xudpConcurrency == null || config.xudpConcurrency === d.xudpConcurrency)
     && (config.xudpProxyUDP443 || d.xudpProxyUDP443) === d.xudpProxyUDP443;
+}
+
+// Shared by the browser and the QuickJS subscription refresh worker.
+// null means the subscription predates interval discovery. Zero means the
+// last successful response had no valid header and the manual toggle applies.
+function normalizeUpdateIntervalHours(value) {
+  if (value == null) return null;
+  return Number.isInteger(value) && value > 0 ? Math.min(value, 720) : 0;
+}
+
+function subscriptionRefreshEnabled(sub) {
+  return normalizeUpdateIntervalHours(sub.updateIntervalHours) !== 0 || sub.autoRefresh === true;
 }
 
 function normalizeProxyConfig(config) {
@@ -4742,8 +4789,9 @@ function normalizeSubscriptionEntry(entry) {
     url,
     sendHwid: entry.sendHwid === true,
     autoRefresh: entry.autoRefresh === true,
-    autoFailover: entry.autoRefresh === true && entry.autoFailover === true,
-    autoRefreshIntervalHours: Number(entry.autoRefreshIntervalHours) > 0 ? Number(entry.autoRefreshIntervalHours) : 6,
+    autoFailover: subscriptionRefreshEnabled(entry) && entry.autoFailover === true,
+    autoRefreshIntervalHours: normalizeUpdateIntervalHours(Number(entry.autoRefreshIntervalHours)) || 6,
+    updateIntervalHours: normalizeUpdateIntervalHours(entry.updateIntervalHours),
     lastFetched: Number.isFinite(entry.lastFetched) ? entry.lastFetched : null,
     lastRefreshAttempt: Number.isFinite(entry.lastRefreshAttempt) ? entry.lastRefreshAttempt : null,
     lastFailoverAt: Number.isFinite(entry.lastFailoverAt) ? entry.lastFailoverAt : null,

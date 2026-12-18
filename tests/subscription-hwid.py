@@ -17,6 +17,8 @@ REQUESTS = []
 
 
 class Feed(http.server.BaseHTTPRequestHandler):
+    intervals = {"/identified": ["2"], "/plain": ["12"], "/redirect": ["1"]}
+
     def log_message(self, *_):
         pass
 
@@ -28,6 +30,9 @@ class Feed(http.server.BaseHTTPRequestHandler):
         else:
             self.send_response(200)
         content = base64.b64encode(b"hy2://test@vpn.example.org:443/?sni=vpn.example.org")
+        for value in self.intervals.get(self.path, []):
+            self.send_header("PrOfIlE-UpDaTe-InTeRvAl", value)
+        self.send_header("X-Unrelated", "not-for-the-ui")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -105,16 +110,51 @@ exec "$REAL_CURL" "$@" --noproxy '*' --cacert ca.pem --resolve "provider.test:$P
         assert headers["User-Agent"] == "AntiGoblin/" + (app / "VERSION").read_text().strip() + " (Linux)" and headers["X-Device-OS"] == "Linux"
         assert not request(path="/redirect", sendHwid=True)["ok"]
         assert all(path != "/unexpected" for path, _ in REQUESTS)
-        assert request(path="/redirect", sendHwid=False)["ok"]
+        redirected = request(path="/redirect", sendHwid=False)
+        assert redirected["ok"] and redirected["updateIntervalHours"] == 0
         assert REQUESTS[-1][0] == "/unexpected" and not REQUESTS[-1][1].get("X-HWID")
 
+        for values, expected in [([" 012 "], 12), (["720"], 720), (["721"], 720), (["0"], 0),
+                                 (["-1"], 0), (["2.5"], 0), (["6h"], 0), (["2", "3"], 0)]:
+            Feed.intervals["/feed"] = values
+            response = request()
+            assert response["updateIntervalHours"] == expected
+            assert "not-for-the-ui" not in json.dumps(response)
+        assert not list((tmp / "work").glob("xkeen-sub-fetch-*"))
+
         state = app / "xkeen-ui-state.json"
-        subs = [{"id": name, "url": url + "/" + name, "autoRefresh": True, "sendHwid": enabled}
+        subs = [{"id": name, "url": url + "/" + name, "autoRefresh": False, "sendHwid": enabled}
                 for name, enabled in (("identified", True), ("plain", False))]
+        subs.append(dict(id="off", url=url + "/off", autoRefresh=False, updateIntervalHours=0))
         state.write_text(json.dumps({"activeProfileId": "p", "profiles": [{"id": "p", "subscriptions": subs}]}))
         subprocess.run(["sh", "cron"], cwd=tmp, env=env, timeout=25, check=True)
         assert [(p, h.get("X-HWID")) for p, h in REQUESTS[-2:]] == [("/identified", hwid), ("/plain", None)]
-        assert len(json.loads(state.read_text())["profiles"][0]["proxies"]) == 2
+        saved = json.loads(state.read_text())
+        assert len(saved["profiles"][0]["proxies"]) == 2
+        subs = saved["profiles"][0]["subscriptions"]
+        assert [s["updateIntervalHours"] for s in subs] == [2, 12, 0]
+
+        # Three hours after the last fetch only the two-hour subscription is due.
+        now = subs[0]["lastFetched"]
+        for sub in subs[:2]:
+            sub["lastFetched"] = sub["lastRefreshAttempt"] = now - 3 * 3600000
+        Feed.intervals["/identified"] = ["24"]
+        state.write_text(json.dumps(saved))
+        before = len(REQUESTS)
+        subprocess.run(["sh", "cron"], cwd=tmp, env=env, timeout=25, check=True)
+        assert [p for p, _ in REQUESTS[before:]] == ["/identified"]
+        assert json.loads(state.read_text())["profiles"][0]["subscriptions"][0]["updateIntervalHours"] == 24
+        saved = json.loads(state.read_text())
+        sub = saved["profiles"][0]["subscriptions"][0]
+        sub.update(url=url + "/redirect", lastFetched=0, lastRefreshAttempt=0)
+        state.write_text(json.dumps(saved))
+        before = len(REQUESTS)
+        for _ in range(2):
+            subprocess.run(["sh", "cron"], cwd=tmp, env=env, timeout=25, check=True)
+        assert [p for p, _ in REQUESTS[before:]] == ["/redirect"]
+        failed = json.loads(state.read_text())["profiles"][0]["subscriptions"][0]
+        assert failed["lastError"] and failed["updateIntervalHours"] == 24 and failed["lastFetched"] == 0
+        assert "not-for-the-ui" not in log.read_text() + state.read_text()
         assert all(hwid not in file.read_text() for file in (log, state, tmp / "curl-args"))
         identity.write_text("invalid\nX-Other: example\n")
         before = len(REQUESTS)

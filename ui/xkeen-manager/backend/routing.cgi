@@ -913,23 +913,26 @@ fetch_subscription() {
     exit 0
   fi
 
-  # Per-PID scratch — subscription-fetch runs WITHOUT the apply lock, so
-  # two concurrent refreshes on a fixed path would swap their bodies:
-  # process A's `base64 -w 0 < TMP_FETCH` could encode B's contents and
-  # return VLESS-UUIDs / vmess-passwords from subscription B in the
-  # response to A.
-  TMP_FETCH="/tmp/xkeen-sub-fetch-$$.raw"
-  rm -f "$TMP_FETCH"
+  # Keep response headers (possibly including cookies) private to this request.
+  FETCH_DIR="$(mktemp -d /tmp/xkeen-sub-fetch-XXXXXX)" || {
+    json_err "cannot create subscription workspace"
+    rm -f "$TMP_BODY"
+    exit 0
+  }
+  TMP_FETCH="$FETCH_DIR/body"
+  TMP_HEADERS="$FETCH_DIR/headers"
+  trap 'rm -f "$TMP_BODY" "$TMP_FETCH" "$TMP_HEADERS"; rmdir "$FETCH_DIR"' EXIT
+  trap 'exit 1' INT TERM
 
   if [ "$FETCHER" = "curl" ]; then
-    xkeen_subscription_curl "$URL" "$HOST_PART" "$TMP_FETCH" "$SEND_HWID" 2>/dev/null
+    xkeen_subscription_curl "$URL" "$HOST_PART" "$TMP_FETCH" "$SEND_HWID" "$TMP_HEADERS" 2>/dev/null
     RC=$?
   else
-    /opt/bin/wget -q \
+    /opt/bin/wget -q -S \
       --timeout=10 \
       --tries=1 \
       -O "$TMP_FETCH" \
-      "$URL" 2>/dev/null
+      "$URL" 2>"$TMP_HEADERS"
     RC=$?
   fi
 
@@ -941,7 +944,6 @@ fetch_subscription() {
     else
       json_err "fetch failed (rc=$RC, fetcher=$FETCHER)"
     fi
-    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
@@ -953,7 +955,6 @@ fetch_subscription() {
   # already capped via --max-filesize 262144.
   if [ "$FETCHER" = "wget" ] && [ "$SIZE" -gt 262144 ]; then
     json_err "subscription response too large ($SIZE > 262144 bytes)"
-    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
@@ -961,12 +962,11 @@ fetch_subscription() {
 
   if [ -z "$ENCODED" ]; then
     json_err "base64 encoding produced empty output (size=$SIZE)"
-    rm -f "$TMP_BODY" "$TMP_FETCH"
     exit 0
   fi
 
-  json_ok "{\"ok\":true,\"size\":${SIZE},\"fetcher\":\"${FETCHER}\",\"raw\":\"${ENCODED}\"}"
-  rm -f "$TMP_BODY" "$TMP_FETCH"
+  HOURS="$(xkeen_subscription_interval "$TMP_HEADERS" 2>/dev/null)" || HOURS=0
+  json_ok "{\"ok\":true,\"size\":${SIZE},\"fetcher\":\"${FETCHER}\",\"updateIntervalHours\":${HOURS:-0},\"raw\":\"${ENCODED}\"}"
   exit 0
 }
 
