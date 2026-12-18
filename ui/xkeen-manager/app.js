@@ -1797,9 +1797,10 @@ function healthSeverity(status) {
 }
 
 function fdSeverity(fd, limit) {
-  if (!fd || !limit) return "ok";
-  if (fd >= 600) return "critical";
-  if (fd >= 400) return "warn";
+  if (!Number.isFinite(fd) || !Number.isFinite(limit) || fd < 0 || limit <= 0) return "ok";
+  const pct = fd / limit * 100;
+  if (pct >= 95) return "critical";
+  if (pct >= 80) return "warn";
   return "ok";
 }
 
@@ -1870,7 +1871,7 @@ async function renderHealth() {
   }
 
   // Service badges
-  const fdSev = fdSeverity(fd.count, fd.limit);
+  const fdSev = ["ok", "warn", "critical"].includes(fd.severity) ? fd.severity : fdSeverity(fd.count, fd.limit);
   const fdLabel = fd.limit ? `FD ${fd.count}/${fd.limit}` : "";
 
   const badges = [
@@ -2217,7 +2218,9 @@ async function renderStackInfo() {
         [T.stackSelfhealInterval || "self-heal интервал", formatMessage(T.stackSecondsFmt || "{n} sec", { n: rt.selfhealIntervalSec || 0 })],
         [T.stackLogRotate || "ротация логов", T.stackLogRotateValue || "раз в сутки"],
         [T.stackBackupRetention || "хранение бэкапов", formatMessage(T.stackBackupRetentionValue || "{n} последних копий", { n: rt.backupRetention || 0 })],
-        [T.stackFdThresh || "FD warn / critical", `${rt.fdWarn || 0} / ${rt.fdCritical || 0}`]
+        [T.stackFdThresh || "FD warn / critical", rt.fdWarnPercent
+          ? `${rt.fdWarnPercent}% / ${rt.fdCriticalPercent}%`
+          : `${rt.fdWarn || 0} / ${rt.fdCritical || 0}`]
       ]
     },
     {

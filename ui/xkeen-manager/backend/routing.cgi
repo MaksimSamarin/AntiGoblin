@@ -462,17 +462,19 @@ emit_health() {
   case "$VPN_ORPHAN_FIN"  in ''|*[!0-9]*) VPN_ORPHAN_FIN=0 ;; esac
   case "$VPN_TOTAL"       in ''|*[!0-9]*) VPN_TOTAL=0 ;; esac
 
+  # Use the same limit-based descriptor calculation as selfheal.
+  FD_SEVERITY="$(xkeen_fd_severity "$XRAY_FD" "$XRAY_FD_LIMIT")"
   # Compute health status (mirrors selfheal thresholds)
   HEALTH_STATUS="ok"
   if [ -z "$XRAY_PID" ]; then
     HEALTH_STATUS="xray_down"
-  elif [ "$XRAY_FD" -ge 600 ]; then
+  elif [ "$FD_SEVERITY" = "critical" ]; then
     HEALTH_STATUS="fd_critical"
   elif [ "$VPN_ORPHAN_FIN" -ge 30 ]; then
     HEALTH_STATUS="vpn_orphan_fin_critical"
   elif [ "$VPN_FIN_WAIT" -ge 50 ]; then
     HEALTH_STATUS="vpn_fin_critical"
-  elif [ "$XRAY_FD" -ge 400 ]; then
+  elif [ "$FD_SEVERITY" = "warn" ]; then
     HEALTH_STATUS="fd_warn"
   elif [ "$VPN_ORPHAN_FIN" -ge 20 ]; then
     HEALTH_STATUS="vpn_orphan_fin_warn"
@@ -511,6 +513,7 @@ emit_health() {
     --argjson bypass_ipset_size "$BYPASS_IPSET_SIZE" \
     --argjson xray_fd "$XRAY_FD" \
     --argjson xray_fd_limit "$XRAY_FD_LIMIT" \
+    --arg xray_fd_severity "$FD_SEVERITY" \
     --argjson ct_count "$CT_COUNT" \
     --argjson ct_max "$CT_MAX" \
     --argjson vpn_established "$VPN_ESTABLISHED" \
@@ -536,7 +539,7 @@ emit_health() {
         bypassIpsetExists: $bypass_ipset_ok
       },
       ipsetSize: { udpRoute: $udp_ipset_size, bypass: $bypass_ipset_size },
-      xrayFd: { count: $xray_fd, limit: $xray_fd_limit },
+      xrayFd: { count: $xray_fd, limit: $xray_fd_limit, severity: $xray_fd_severity },
       conntrack: { count: $ct_count, max: $ct_max },
       vpnTunnel: {
         alpn: $alpn, download: $download,
@@ -715,6 +718,8 @@ emit_stack_info() {
     --argjson ct_max "$CT_MAX" \
     --argjson xray_fd "$XRAY_FD_COUNT_S" \
     --argjson xray_fd_limit "$XRAY_FD_LIMIT_S" \
+    --argjson fd_warn "$XKEEN_FD_WARN_PERCENT" \
+    --argjson fd_critical "$XKEEN_FD_CRITICAL_PERCENT" \
     --argjson disk_total_kb "$DISK_TOTAL_KB" \
     --argjson disk_used_kb "$DISK_USED_KB" \
     --argjson disk_avail_kb "$DISK_AVAIL_KB" \
@@ -725,7 +730,9 @@ emit_stack_info() {
       vpn:      { host: $vpn_host, port: $vpn_port, sni: $vpn_sni, exitIp: $vpn_ip },
       network:  { wanIface: $wan_iface, wanIp: $wan_ip, gateway: $gw, lanNet: $lan_net },
       xkeen:    { policyName: $policy_name, policyDescription: $policy_desc, mark: $xkeen_mark, tproxyUdp: 61221, tproxyQuic: 61222, redirectTcp: 61219, ssRelay: "127.0.0.1:62640" },
-      runtime:  { selfhealIntervalSec: 15, logRotateInterval: "daily", backupRetention: 5, fdWarn: 400, fdCritical: 600 },
+      runtime:  { selfhealIntervalSec: 15, logRotateInterval: "daily", backupRetention: 5,
+                  fdWarnPercent: $fd_warn, fdCriticalPercent: $fd_critical,
+                  fdWarn: ($xray_fd_limit * $fd_warn / 100 | ceil), fdCritical: ($xray_fd_limit * $fd_critical / 100 | ceil) },
       resources:{ memAvailKb: $mem_avail_kb, memTotalKb: $mem_total_kb, conntrackCount: $ct_count, conntrackMax: $ct_max, xrayFd: $xray_fd, xrayFdLimit: $xray_fd_limit, diskTotalKb: $disk_total_kb, diskUsedKb: $disk_used_kb, diskAvailKb: $disk_avail_kb, diskMount: $disk_mount }
     }')"
 
