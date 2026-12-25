@@ -110,6 +110,21 @@ function renderApplyStatus() {
     appliedStateSnapshot !== null && JSON.stringify(state) !== appliedStateSnapshot ? interfaceText("dirty") : "";
 }
 
+// Route select options: regular VPN/Bypass plus every proxy a group can be
+// pinned to ("Proxy: <name>" -> option value is the proxy id).
+function appendProxyRouteOptions(profile, selectEl) {
+  if (!profile || !selectEl) return;
+  for (const proxy of profile.proxies || []) {
+    if (!proxy || !proxy.id || !proxy.config) continue;
+    if (!proxyPinSupported(proxy)) continue;
+    if (Array.from(selectEl.options).some((option) => option.value === proxy.id)) continue;
+    const option = document.createElement("option");
+    option.value = proxy.id;
+    option.textContent = `${T.trafficTypeProxy}: ${proxy.name || proxy.id}`;
+    selectEl.appendChild(option);
+  }
+}
+
 function renderGroupSummaries() {
   const profile = getActiveProfile();
   if (!profile) return;
@@ -122,7 +137,12 @@ function renderGroupSummaries() {
     const items = all ? interfaceText("all") : services.length ? services.slice(0, 4).join(" · ") +
       (services.length > 4 ? ` · ${interfaceText("more")} ${services.length - 4}` : "") :
       `${interfaceText("domains")}: ${group.domains.length} · ${interfaceText("ips")}: ${group.cidrs.length}`;
-    row.textContent = `${group.outboundTag === "bypass" ? T.trafficTypeBypass : T.trafficTypeVpn} · ${items}`;
+    const pinnedProxy = group.outboundTag && group.outboundTag !== "bypass" && group.outboundTag !== "direct"
+      && group.outboundTag !== "vless-reality"
+      ? (profile.proxies || []).find((proxy) => proxy.id === group.outboundTag) : null;
+    const direction = pinnedProxy ? `${T.trafficTypeProxy}: ${pinnedProxy.name || pinnedProxy.id}`
+      : (group.outboundTag === "bypass" ? T.trafficTypeBypass : T.trafficTypeVpn);
+    row.textContent = `${direction} · ${items}`;
   });
 }
 
@@ -375,6 +395,7 @@ const LOCALES = {
     trafficTypeLabel: "\u041d\u0430\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435",
     trafficTypeVpn: "\u0427\u0435\u0440\u0435\u0437 VPN",
     trafficTypeBypass: "\u041c\u0438\u043c\u043e VPN",
+    trafficTypeProxy: "\u041f\u0440\u043e\u043a\u0441\u0438",
     proxyTitle: "\u041a\u043e\u043d\u0444\u0438\u0433 \u043f\u0440\u043e\u043a\u0441\u0438",
     proxyUrlLabel: "VLESS / VMess / Hy2 / MASQUE URI",
     proxyAddressLabel: "\u0421\u0435\u0440\u0432\u0435\u0440",
@@ -632,6 +653,7 @@ const LOCALES = {
     trafficTypeLabel: "Direction",
     trafficTypeVpn: "Through VPN",
     trafficTypeBypass: "Outside VPN",
+    trafficTypeProxy: "Proxy",
     proxyTitle: "Proxy config",
     proxyUrlLabel: "VLESS / VMess / Hy2 / MASQUE URI",
     proxyAddressLabel: "Server",
@@ -2409,7 +2431,8 @@ async function openServicePicker(groupId) {
   const query = dialog.querySelector("[data-search]");
   const voice = dialog.querySelector("[data-voice]");
   voice.checked = group?.serviceVoiceEnabled !== false;
-  dialog.querySelector("[data-route]").value = group?.outboundTag === "bypass" ? "bypass" : "vless-reality";
+  appendProxyRouteOptions(profile, dialog.querySelector("[data-route]"));
+  dialog.querySelector("[data-route]").value = group?.outboundTag === "bypass" ? "bypass" : (group?.outboundTag || "vless-reality");
   const refresh = () => {
     const search = query.value.trim().toLowerCase();
     const items = AntiGoblinServices.catalog.filter((s) => (category === "all" || s.category === category)
@@ -2604,6 +2627,7 @@ function renderGroups() {
     nameEl.value = group.name;
     noteEl.value = group.note || "";
     enabledEl.checked = group.enabled;
+    appendProxyRouteOptions(profile, outboundEl);
     outboundEl.value = group.outboundTag;
     domainsEl.value = (group.serviceManualDomains || group.domains).join("\n");
     cidrsEl.value = (group.serviceManualCidrs || group.cidrs).join("\n");
@@ -3488,8 +3512,10 @@ function deleteProxy(proxyId) {
   if (profile.activeProxyId === proxyId) {
     profile.activeProxyId = firstAvailable(profile.proxies);
   }
+  pruneGroupProxyPins(profile);
   persistState();
   renderProxiesPanel(profile);
+  renderGroups();
 }
 
 function setActiveProxy(proxyId) {
@@ -3666,6 +3692,7 @@ function deleteSubscription(subId) {
   if (profile.activeProxyId && !profile.proxies.some((p) => p.id === profile.activeProxyId)) {
     profile.activeProxyId = firstAvailable(profile.proxies);
   }
+  pruneGroupProxyPins(profile);
   revealedSubs.delete(subId);
   const revealTimer = revealedTimers.get(subId);
   if (revealTimer) { clearTimeout(revealTimer); revealedTimers.delete(subId); }
@@ -3679,7 +3706,52 @@ function deleteSubscription(subId) {
 const SINGBOX_XRAY_RELAY_PORT = 61225;
 const SINGBOX_QUIC_TPROXY_PORT = 61222;
 
+// A group can be pinned to a specific proxy: its outboundTag then holds the
+// proxy id instead of "vless-reality"/"bypass". Only plain xray-native
+// protocols can be emitted as an extra outbound; masque and hysteria2 rely
+// on the sing-box bridge and stay selectable only as the active proxy.
+// Emit one extra outbound per pinned proxy group (tag = group.outboundTag),
+// placed before "direct". The active proxy keeps the shared "vless-reality"
+// tag, so pinned groups keep working while another key is active.
+function appendGroupProxyOutbounds(profile, doc) {
+  const outbounds = doc && Array.isArray(doc.outbounds) ? doc.outbounds : null;
+  if (!outbounds || !profile) return doc;
+  for (const group of profile.groups || []) {
+    if (!group || group.enabled === false) continue;
+    const tag = group.outboundTag;
+    if (!tag || tag === "vless-reality" || tag === "bypass" || tag === "direct") continue;
+    if (outbounds.some((item) => item && item.tag === tag)) continue;
+    const proxy = (profile.proxies || []).find((item) => item && item.id === tag);
+    if (!proxyPinSupported(proxy)) continue;
+    const protocol = proxy.config.protocol.toLowerCase();
+    const userBlock = protocol === "vmess"
+      ? { id: proxy.config.uuid, alterId: Number(proxy.config.alterId) || 0, security: "auto", level: 0 }
+      : { id: proxy.config.uuid, encryption: "none", flow: proxy.config.flow || "", level: 0 };
+    const outbound = {
+      tag,
+      protocol,
+      settings: {
+        vnext: [{
+          address: proxy.config.address,
+          port: Number(proxy.config.port),
+          users: [userBlock]
+        }]
+      },
+      streamSettings: buildStreamSettings(proxy.config),
+      mux: buildMuxObject(profile.muxConfig)
+    };
+    const directIndex = outbounds.findIndex((item) => item && item.tag === "direct");
+    if (directIndex >= 0) outbounds.splice(directIndex, 0, outbound);
+    else outbounds.push(outbound);
+  }
+  return doc;
+}
+
 function buildOutboundsDocument(profile) {
+  return appendGroupProxyOutbounds(profile, buildActiveOutboundsDocument(profile));
+}
+
+function buildActiveOutboundsDocument(profile) {
   const config = getActiveProxyConfig(profile);
   const protocol = (config.protocol || "vless").toLowerCase();
 
@@ -3982,6 +4054,7 @@ function mergeSubscription(profile, source, configs, makeId) {
   const active = missing.find(p => p.id === profile.activeProxyId);
   if (active) next.push({ ...active, stale: true });
   profile.proxies = [...all.filter(p => p.source !== source), ...next];
+  pruneGroupProxyPins(profile);
   return { added, kept: used.size, removed: missing.length - Number(!!active), activeRemoved: !!active };
 }
 
@@ -4496,6 +4569,25 @@ function parseSubscriptionText(rawText) {
   return { configs: invalidIdentity ? [] : configs, errors, invalidIdentity };
 }
 
+function proxyPinSupported(proxy) {
+  if (!proxy || !proxy.config || !validTransport(proxy.config)) return false;
+  const protocol = String(proxy.config.protocol || "vless").toLowerCase();
+  return protocol === "vless" || protocol === "vmess";
+}
+
+// Groups pinned to a proxy (outboundTag = proxy id) must fall back to the
+// shared VPN outbound once that proxy is gone or no longer pin-eligible.
+function pruneGroupProxyPins(profile) {
+  if (!profile) return;
+  const proxies = profile.proxies || [];
+  for (const group of profile.groups || []) {
+    const tag = group && group.outboundTag;
+    if (!tag || tag === "vless-reality" || tag === "bypass" || tag === "direct") continue;
+    const proxy = proxies.find((item) => item && item.id === tag);
+    if (!proxyPinSupported(proxy)) group.outboundTag = "vless-reality";
+  }
+}
+
 // Build xray outbound `streamSettings` from a normalized proxy config.
 // Branches on `security` (reality | tls | none) and `network` (tcp | ws).
 // Returns the streamSettings object for the outbound.
@@ -4800,6 +4892,10 @@ function normalizeProfile(profile) {
   if (!activeProxyId && proxies.length) {
     activeProxyId = firstAvailable(proxies);
   }
+
+  // Drop group pinning that points at a missing or unsupported proxy —
+  // routing.json must never reference an outbound tag xray doesn't have.
+  pruneGroupProxyPins({ groups, proxies });
 
   return {
     id: profile.id || newId(),
