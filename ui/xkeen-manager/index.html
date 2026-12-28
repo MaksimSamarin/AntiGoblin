@@ -4,16 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AntiGoblin</title>
-  <link rel="stylesheet" href="./styles.css?v=152">
+  <link rel="stylesheet" href="./styles.css?v=153">
 </head>
 <body>
     <div id="authOverlay" class="auth-overlay" hidden>
       <div class="auth-card">
         <p class="eyebrow">AntiGoblin</p>
         <h2 id="authTitle">&#1042;&#1093;&#1086;&#1076; &#1074; &#1087;&#1072;&#1085;&#1077;&#1083;&#1100;</h2>
-        <p id="authLead" class="auth-lede">
-          &#1042;&#1086;&#1081;&#1076;&#1080; &#1083;&#1086;&#1075;&#1080;&#1085;&#1086;&#1084; &#1080; &#1087;&#1072;&#1088;&#1086;&#1083;&#1077;&#1084; &#1086;&#1090; &#1074;&#1077;&#1073;-&#1080;&#1085;&#1090;&#1077;&#1088;&#1092;&#1077;&#1081;&#1089;&#1072; Keenetic.
-        </p>
+        <p id="authLead" class="auth-lede">Введи логин и пароль от веб-панели роутера.</p>
         <div class="grid">
           <label>
             <span id="authLoginLabel">&#1051;&#1086;&#1075;&#1080;&#1085;</span>
@@ -24,10 +22,11 @@
             <input id="authPassword" type="password" autocomplete="current-password" placeholder="********">
           </label>
         </div>
-        <div id="authStatus" class="probe-status" hidden></div>
         <div class="hero-actions">
-          <button id="authSubmitBtn" type="button" class="primary">&#1042;&#1086;&#1081;&#1090;&#1080;</button>
+          <button type="button" class="primary" id="authSubmitBtn">Войти</button>
+          <button type="button" id="authRouterBtn">Открыть роутер</button>
         </div>
+        <div id="authStatus" class="probe-status" role="status" aria-live="polite" hidden></div>
       </div>
     </div>
 
@@ -346,6 +345,8 @@
   </div>
 
   <script charset="utf-8" src="./service-catalog.js?v=142"></script>
-  <script charset="utf-8" src="./app.js?v=152"></script>
+  <script charset="utf-8" src="./hash-wasm.min.js?v=4120"></script>
+  <script charset="utf-8" src="./router-login.js?v=153"></script>
+  <script charset="utf-8" src="./app.js?v=153"></script>
 </body>
 </html>

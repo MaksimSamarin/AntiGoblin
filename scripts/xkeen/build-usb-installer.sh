@@ -33,7 +33,7 @@
 #   suitable asset — for MVP we skip them; long-tail users can use the
 #   classic `curl … install.sh | sh` flow.)
 #
-# Requires on the build host: bash, curl, tar, gzip, awk, zip. No cross-
+# Requires on the build host: bash, curl, tar, gzip, awk, zip, Python 3.9+. No cross-
 # compile, no chroot, no root — just downloads pre-built binaries and
 # repacks.
 #
@@ -183,12 +183,13 @@ mkdir -p "$STAGE/etc/init.d"
 cp "$FIRSTBOOT_SRC" "$STAGE/etc/init.d/S99antigoblin-firstboot.sh"
 chmod 755 "$STAGE/etc/init.d/S99antigoblin-firstboot.sh"
 
-# ---- 5. Optional: bundle .ipk cache for offline install ----
-# We ship an empty cache for MVP. firstboot's install.sh call will `opkg
-# install` online — if the router boots WAN-up (the default), this is
-# unnoticeable. Populating the cache is a future-work item, tracked by
-# `docs/architecture.md` under "USB installer notes".
-mkdir -p "$STAGE/var/opkg-cache"
+# One package manager owns the new volume. Stock doinstall and S99 would
+# otherwise both start opkg on the same database at first mount.
+python3 "$REPO_ROOT/scripts/xkeen/prepare-usb-cache.py" \
+  "$STAGE/var/opkg-cache" "$ENTWARE_MIRROR/$ENTWARE_ARCH"
+rm -f "$STAGE/etc/init.d/doinstall" "$STAGE/bin/install" \
+  "$STAGE/etc/dropbear/dropbear_rsa_host_key" "$STAGE/etc/dropbear/dropbear_ed25519_host_key"
+install -m 755 "$REPO_ROOT/scripts/xkeen/antigoblin-usb-initrc.sh" "$STAGE/etc/initrc"
 
 # ---- 6. Repack the whole stage back into a single installer tarball ----
 # Filename is deliberately identical to a vanilla Entware installer

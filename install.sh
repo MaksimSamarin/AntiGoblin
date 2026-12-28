@@ -159,8 +159,10 @@ opkg_install_retry() {
 }
 
 install_packages() {
-  log "Updating Entware package index"
-  opkg_run update || log "WARN: opkg update failed; trying package installs with the current index"
+  if [ "${ANTIGOBLIN_USB_LOCAL:-0}" != 1 ]; then
+    log "Updating Entware package index"
+    opkg_run update || log "WARN: opkg update failed; trying package installs with the current index"
+  fi
 
   # Essentials — the stack literally can't run without them; fail hard.
   # Optionals — nice-to-have (rich netstat, timeout and user-shell tools);
@@ -180,7 +182,7 @@ install_packages() {
   for pkg in $ESSENTIAL_PKGS; do
     if ! /opt/bin/opkg list-installed | grep -q "^${pkg} "; then
       log "Installing (essential) $pkg"
-      if ! opkg_install_retry "$pkg"; then
+      if [ "${ANTIGOBLIN_USB_LOCAL:-0}" = 1 ] || ! opkg_install_retry "$pkg"; then
         MISSING_ESSENTIAL="$MISSING_ESSENTIAL $pkg"
       fi
     fi
@@ -189,6 +191,7 @@ install_packages() {
     die "Failed to install essential packages:$MISSING_ESSENTIAL. Fix opkg/network and re-run install.sh."
   fi
 
+  [ "${ANTIGOBLIN_USB_LOCAL:-0}" != 1 ] || return 0
   for pkg in $OPTIONAL_PKGS; do
     if ! /opt/bin/opkg list-installed | grep -q "^${pkg} "; then
       log "Installing (optional) $pkg"
@@ -451,6 +454,8 @@ deploy_sources() {
 
   log "Deploying UI"
   deploy_file "$UI/styles.css" /opt/share/xkeen-manager/styles.css 644
+  deploy_file "$UI/hash-wasm.min.js" /opt/share/xkeen-manager/hash-wasm.min.js 644
+  deploy_file "$UI/router-login.js" /opt/share/xkeen-manager/router-login.js 644
   deploy_file "$UI/app.js" /opt/share/xkeen-manager/app.js 644
   deploy_file "$UI/service-catalog.js" /opt/share/xkeen-manager/service-catalog.js 644
   if [ -f "$UI/antigoblin-logo.png" ]; then
@@ -654,6 +659,7 @@ start_services() {
     sleep 1
   done
   if [ "$UI_UP" != "1" ]; then
+    [ "${ANTIGOBLIN_USB_LOCAL:-0}" != 1 ] || die "USB install failed: UI did not bind :$UI_PORT"
     log "WARN: UI did not bind :$UI_PORT within 6s. Check tail /opt/var/log/xkeen-manager-uhttpd.log"
   fi
 }

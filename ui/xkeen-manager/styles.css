@@ -70,6 +70,8 @@ body {
 }
 
 .auth-card {
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
   width: min(100%, 460px);
   background: linear-gradient(180deg, rgba(255,255,255,0.03), transparent), var(--panel);
   border: 1px solid var(--line);
@@ -77,6 +79,9 @@ body {
   box-shadow: var(--shadow);
   padding: 24px;
 }
+
+.auth-card .grid { margin: 16px 0; }
+#authStatus { margin-top: 14px; }
 
 .auth-card h2 {
   margin: 0;

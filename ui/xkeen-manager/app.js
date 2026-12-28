@@ -1,5 +1,5 @@
 const STORAGE_KEY = "xkeen-manager-state-v7";
-const APP_VERSION = "1.5.2";
+const APP_VERSION = "1.5.3";
 let appliedStateSnapshot = null;
 let currentApplyStep = "";
 let appUpdateTimer = null;
@@ -530,8 +530,11 @@ const LOCALES = {
     repairTitle: "\u041f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 runtime XKeen/xray: \u0446\u0435\u043f\u043e\u0447\u043a\u0443 xkeen \u0438 \u043f\u0440\u043e\u0446\u0435\u0441\u0441 xray.",
     importProxyTitle: "Импорт ссылки VLESS, VMess, Hy2 или MASQUE",
     probeProxyTitle: "Для XHTTP, MASQUE и Hy2 проверяет HTTPS через применённый туннель. Для остальных ключей проверяет TCP.",
-    authRequiredMessage: "\u041d\u0443\u0436\u043d\u0430 \u0430\u043a\u0442\u0438\u0432\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0432 \u0432\u0435\u0431-\u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0435 Keenetic. \u0412\u043e\u0439\u0434\u0438 \u0432 \u0432\u0435\u0431-\u043c\u043e\u0440\u0434\u0443 \u0440\u043e\u0443\u0442\u0435\u0440\u0430 \u0438 \u043e\u0431\u043d\u043e\u0432\u0438 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443.",
-    authLoginHint: "\u041c\u043e\u0436\u043d\u043e \u0432\u043e\u0439\u0442\u0438 \u043a\u0430\u043a \u0447\u0435\u0440\u0435\u0437 \u0443\u0436\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u0443\u044e \u0441\u0435\u0441\u0441\u0438\u044e Keenetic, \u0442\u0430\u043a \u0438 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e \u043b\u043e\u0433\u0438\u043d\u043e\u043c \u0438 \u043f\u0430\u0440\u043e\u043b\u0435\u043c \u043e\u0442 \u0432\u0435\u0431-\u043c\u043e\u0440\u0434\u044b.",
+    authRequiredMessage: "Сессия роутера недоступна. Войди снова.",
+    authLoginHint: "Введи логин и пароль от веб-панели роутера. Можно также войти в соседней вкладке и вернуться сюда.",
+    authRouter: "Открыть роутер",
+    authRejected: "Роутер отклонил вход. Проверь логин и пароль.",
+    authUnavailable: "Не удалось проверить вход. Проверь подключение к роутеру и попробуй ещё раз.",
     loginImported: "VLESS URL \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d",
     importError: "\u041e\u0448\u0438\u0431\u043a\u0430 \u0438\u043c\u043f\u043e\u0440\u0442\u0430",
     partialSubscription: "Часть ссылок не распознана. Предыдущий список ключей сохранён.",
@@ -784,8 +787,11 @@ const LOCALES = {
     repairTitle: "Rebuild XKeen/xray runtime: xkeen chain and xray process.",
     importProxyTitle: "Import a VLESS, VMess, Hy2 or MASQUE URI",
     probeProxyTitle: "Test HTTPS via the applied XHTTP, MASQUE or Hy2 tunnel. Other keys use TCP.",
-    authRequiredMessage: "An active Keenetic web session is required. Sign in to the router web UI and refresh the page.",
-    authLoginHint: "You can use either an existing Keenetic web session or sign in here with the same router UI credentials.",
+    authRequiredMessage: "Router session unavailable. Please sign in again.",
+    authLoginHint: "Use your router username and password, or sign in to the router in another tab and return here.",
+    authRouter: "Open router",
+    authRejected: "The router declined sign-in. Check your username and password.",
+    authUnavailable: "Could not check the session. Check the connection to the router and try again.",
     loginImported: "VLESS URL imported",
     importError: "Import error",
     partialSubscription: "Some links could not be parsed. The previous key list was kept.",
@@ -923,6 +929,7 @@ function firstAvailable(proxies) {
 
 
 const els = {
+  authRouterBtn: document.getElementById("authRouterBtn"),
   authOverlay: document.getElementById("authOverlay"),
   authTitle: document.getElementById("authTitle"),
   authLead: document.getElementById("authLead"),
@@ -1083,9 +1090,9 @@ function setupPanelCollapse() {
   });
 }
 
-async function bootstrap() {
+async function bootstrap(verifiedState) {
   try {
-    state = await loadRemoteState();
+    state = verifiedState ?? await loadRemoteState();
     await hydrateProxyConfigFromRemote();
     appliedStateSnapshot = JSON.stringify(state);
     pushDebug(`loaded live state: profiles=${state.profiles.length}, activeGroups=${getActiveProfile()?.groups?.length ?? 0}`);
@@ -1119,7 +1126,41 @@ async function bootstrap() {
   }
 }
 
+function routerPanelUrl(location) {
+  // Keep the same browser cookie host. Never forward query parameters or credentials.
+  if (!["http:", "https:"].includes(location.protocol)) return null;
+  return location.protocol + "//" + location.hostname + "/";
+}
+
+async function checkRouterSession() {
+  if (els.authOverlay.hidden || document.hidden || els.authSubmitBtn.disabled || els.authPassword.value || els.authLead.textContent === T.logoutDone) return;
+  els.authSubmitBtn.disabled = true;
+  setAuthStatus("info", "");
+  try {
+    // Only the existing authenticated state endpoint can grant access.
+    const live = await loadRemoteState();
+    if (!els.authOverlay.hidden) await bootstrap(live);
+  } catch (error) {
+    if (!isAuthError(error)) setAuthStatus("error", T.authUnavailable);
+  } finally {
+    els.authSubmitBtn.disabled = false;
+  }
+}
+
+function bindRouterSession() {
+  const url = routerPanelUrl(window.location);
+  els.authRouterBtn.hidden = !url;
+  els.authRouterBtn.addEventListener("click", () => {
+    els.authPassword.value = "";
+    els.authLead.textContent = T.authLoginHint;
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  });
+  // No background polling or password resubmission. Recheck on tab return.
+  document.addEventListener("visibilitychange", checkRouterSession);
+}
+
 function bindTopLevel() {
+  bindRouterSession();
   document.getElementById("defaultVpnPolicy")?.addEventListener("change", changeDevicePolicy);
   document.getElementById("updateAppBtn")?.addEventListener("click", updateApplication);
   if (els.langSelect) {
@@ -1143,6 +1184,7 @@ function bindTopLevel() {
   }
 
   els.authSubmitBtn.addEventListener("click", async () => {
+    if (els.authSubmitBtn.disabled) return;
     const previous = els.authSubmitBtn.textContent;
     els.authSubmitBtn.disabled = true;
     els.authSubmitBtn.textContent = T.authSubmitting;
@@ -1154,6 +1196,7 @@ function bindTopLevel() {
     } catch (error) {
       // Only the status-badge — showAuthOverlay would overwrite the
       // authLead hint with the same error, showing the text twice.
+      els.authPassword.value = "";
       setAuthStatus("error", error.message || T.invalidLogin);
     } finally {
       els.authSubmitBtn.disabled = false;
@@ -2313,6 +2356,17 @@ async function probeProxy(config) {
   return await parseResponseOrThrow(response);
 }
 
+async function exchangeLogin(step, payload = {}) {
+  const response = await fetchWithTimeout("./api/routing.cgi?kind=auth-exchange", {
+    method: "POST", cache: "no-store", credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-AntiGoblin-Auth": "1" },
+    body: JSON.stringify({ ...payload, step })
+  });
+  if (response.status === 401) throw new Error(T.authRejected);
+  if (!response.ok) throw new Error(T.authUnavailable);
+  return parseResponseOrThrow(response);
+}
+
 async function loginToRouter(login, password) {
   const safeLogin = String(login || "").trim();
   const safePassword = String(password || "");
@@ -2320,6 +2374,11 @@ async function loginToRouter(login, password) {
     throw new Error(T.loginRequiredFill || "Enter both login and password");
   }
 
+  const { method } = await exchangeLogin("methods");
+  if (method === "ndw4") {
+    return ndw4SignIn(safeLogin, safePassword, exchangeLogin);
+  }
+  if (method !== "ndw2") throw new Error(T.authUnavailable);
   const response = await fetchWithTimeout(LOGIN_URL, {
     method: "POST",
     headers: {
@@ -2330,6 +2389,7 @@ async function loginToRouter(login, password) {
       passwordB64: encodeBase64Unicode(safePassword)
     })
   });
+  if (response.status === 401) throw new Error(T.authRejected);
   return await parseResponseOrThrow(response);
 }
 
@@ -2884,7 +2944,7 @@ function _authFocusables() {
   if (!card) return [];
   return Array.from(card.querySelectorAll(
     'input:not([disabled]):not([type="hidden"]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-  ));
+  )).filter(element => !element.hidden && element.getClientRects().length);
 }
 
 function showAuthOverlay(message = AUTH_LOGIN_HINT) {
@@ -2898,6 +2958,7 @@ function showAuthOverlay(message = AUTH_LOGIN_HINT) {
     els.authLogin.value = "admin";
   }
   setAuthStatus("info", "");
+  els.authPassword.value = "";
   setTimeout(() => els.authLogin.focus(), 0);
   if (!authKeydownHandler) {
     authKeydownHandler = (event) => {
@@ -2927,6 +2988,7 @@ function showAuthOverlay(message = AUTH_LOGIN_HINT) {
 function hideAuthOverlay() {
   if (!els.authOverlay) return;
   els.authOverlay.hidden = true;
+  els.authPassword.value = "";
   els.authOverlay.removeAttribute("aria-modal");
   els.authOverlay.removeAttribute("role");
   els.authOverlay.removeAttribute("tabindex");
@@ -5107,8 +5169,9 @@ function applyTranslations() {
 
   if (els.langSelect) els.langSelect.value = currentLang;
 
+  if (els.authRouterBtn) els.authRouterBtn.textContent = T.authRouter;
   if (els.authTitle) els.authTitle.textContent = T.authTitle;
-  if (els.authLead) els.authLead.textContent = T.authLead;
+  if (els.authLead) els.authLead.textContent = T.authLoginHint;
   if (els.authLoginLabel) els.authLoginLabel.textContent = T.authLoginLabel;
   if (els.authPasswordLabel) els.authPasswordLabel.textContent = T.authPasswordLabel;
   if (els.authSubmitBtn) els.authSubmitBtn.textContent = T.authSubmit;

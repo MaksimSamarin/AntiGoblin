@@ -3,18 +3,9 @@
 # unpacked Entware. Installed by the USB installer tarball at
 # /opt/etc/init.d/S99antigoblin-firstboot.sh. Runs once, then removes itself.
 #
-# What it does (offline-friendly, works with no WAN):
-#   1. Starts a background worker that waits until Entware is ready — see
-#      "boot ordering" below. The init chain is never blocked.
-#   2. Waits for NDM (ndmc) to answer — cold boot needs a few seconds.
-#   3. Installs bundled .ipk files from /opt/var/opkg-cache/ (if any).
-#   4. Runs the staged install.sh with ANTIGOBLIN_SRC_DIR pointing at
-#      /opt/share/antigoblin-staged, so no GitHub download is needed.
-#   5. Touches /opt/etc/antigoblin.done and deletes itself from init.d.
-#
-# Every step is logged to /opt/var/log/antigoblin-firstboot.log. If the box
-# boots without internet and the cache is complete, the whole path is
-# online-free.
+# The USB image includes a minimal opkg, an ordered manifest and all IPKs.
+# Verify and install that runtime first. Never race Entware's doinstall.
+# A successful install removes the worker and keeps rc.unslung for restarts.
 #
 # --- Why the `.sh` suffix and the subshell wrapper ---
 #
@@ -33,53 +24,25 @@
 # `exit` would abort the whole init sequence — hence everything below lives
 # in a subshell.
 #
-# --- Boot ordering ---
-#
-# On the very first boot npkg extracts our tarball and immediately runs the
-# init.d scripts, BEFORE Entware's own installer has fetched libc/busybox/opkg.
-# There is nothing useful we can install that early, but simply exiting would
-# require a second reboot: rc.unslung only invokes S* scripts at startup.
-# Instead the tiny launcher below starts one background worker. It polls for
-# Entware for up to 30 minutes, then continues in the same router session.
-# This removes both the second reboot and the need for a manual SSH command.
-
-DONE_FLAG=/opt/etc/antigoblin.done
-LOG=/opt/var/log/antigoblin-firstboot.log
-PID_FILE=/opt/var/run/antigoblin-firstboot.pid
-
-# rc.unslung can source this file more than once (and npkg may invoke it while
-# changing initrc). One worker is enough. A stale PID from a power loss is
-# discarded on the next invocation.
-mkdir -p /opt/var/run 2>/dev/null || true
-if [ ! -f "$DONE_FLAG" ]; then
-  old_pid="$(cat "$PID_FILE" 2>/dev/null)"
-  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-    true
-  else
-    rm -f "$PID_FILE"
+# /tmp is cleared by a reboot. mkdir also serializes concurrent invocations
+# from npkg and a re-entered init. Do not consume stop/status callbacks.
+if [ "${1:-start}" = start ] && [ ! -f /opt/etc/antigoblin.done ]; then
 
 (
   DONE_FLAG=/opt/etc/antigoblin.done
   LOG=/opt/var/log/antigoblin-firstboot.log
-  PID_FILE=/opt/var/run/antigoblin-firstboot.pid
   STAGED=/opt/share/antigoblin-staged
   OPKG_CACHE=/opt/var/opkg-cache
 
-  trap 'rm -f "$PID_FILE"' 0 1 2 15
+  PATH=/opt/bin:/opt/sbin:$PATH
+  export PATH
+  mkdir "${TMPDIR:-/tmp}/antigoblin-usb.lock" 2>/dev/null || exit 0
+  trap 'rmdir "${TMPDIR:-/tmp}/antigoblin-usb.lock"' 0
+  trap 'exit 1' 1 2 15
 
   # Idempotency guard — a manual second run (or reboot into `restart`) is a
   # no-op. The final `rm -f` below is the real disarm.
   [ -f "$DONE_FLAG" ] && exit 0
-
-  # Standard Entware init.d contract: only act on `start` (which is what NDM
-  # invokes at boot). Ignore `stop`/`restart`/`status` — there's nothing to
-  # stop, and a restart during firstboot would re-run install.sh, which is
-  # expensive and pointless. Note: when sourced by rc.unslung there may be no
-  # argument at all, which the default below treats as `start`.
-  case "${1:-start}" in
-    start) ;;
-    *) exit 0 ;;
-  esac
 
   # Locate ourselves for the self-removal at the end. Both the historical
   # extension-less name and the current `.sh` one are handled so an upgrade
@@ -90,20 +53,13 @@ if [ ! -f "$DONE_FLAG" ]; then
     [ -f "$cand" ] && { SELF="$cand"; break; }
   done
 
-  # --- Entware readiness wait ---
-  #
-  # First boot runs us straight after npkg unpacked the tarball, while
-  # Entware's installer is still downloading libc. Without opkg and busybox
   mkdir -p /opt/var/log
   touch "$LOG"
   log() { printf '%s firstboot: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
   die() { log "FATAL: $*"; exit 1; }
 
-  # Npkg extracts this file before its own Entware bootstrap has installed
-  # opkg/busybox. Poll in the background rather than relying on a later boot.
-  # Five-second ticks keep the common case fast while avoiding a busy loop on
-  # the tiny router CPU. The finite cap makes a genuinely broken Entware setup
-  # visible in the log instead of leaving an immortal process behind.
+  # The bootstrap tools are present before the system is configured.
+  # Their availability only permits starting our single installer.
   i=0
   while [ "$i" -lt 360 ]; do
     if [ -x /opt/bin/opkg ] && [ -x /opt/bin/busybox ]; then
@@ -133,14 +89,6 @@ if [ ! -f "$DONE_FLAG" ]; then
   done
   [ $i -lt 20 ] || die "NDM did not respond within 40s"
 
-  # opkg stores its lock at /opt/tmp/opkg.lock and will not create the
-  # directory on its own: without it EVERY opkg call fails with
-  # "opkg_conf_load: Could not create lock file /opt/tmp/opkg.lock". Entware's
-  # installer does create /opt/tmp, but on the USB path we can run before it
-  # gets there — opkg and busybox already exist, so the readiness gate above
-  # lets us through while /opt/tmp is still missing.
-  mkdir -p /opt/tmp
-
   # Restore execute bits that a non-POSIX filesystem may have dropped. On
   # ext this is a no-op; on NTFS/FAT it is what makes the staged tree usable.
   # Failures are ignored on purpose — every consumer below is invoked in a
@@ -148,15 +96,18 @@ if [ ! -f "$DONE_FLAG" ]; then
   chmod 755 "$STAGED/install.sh" 2>/dev/null || true
   chmod 755 /opt/sbin/sing-box 2>/dev/null || true
 
-  # Offline opkg install from the bundled cache. --nodeps because we shipped
-  # the exact set of .ipk we depend on; asking opkg to resolve deps would
-  # make it try to reach downloads.openwrt.org and stall on a boot with no
-  # WAN. Anything we missed is picked up by the online top-up below (or by
-  # install.sh's own opkg calls).
-  if [ -d "$OPKG_CACHE" ] && ls "$OPKG_CACHE"/*.ipk >/dev/null 2>&1; then
-    log "Offline-installing $(ls "$OPKG_CACHE"/*.ipk | wc -l) bundled .ipk files"
-    /opt/bin/opkg install --nodeps "$OPKG_CACHE"/*.ipk >>"$LOG" 2>&1 || \
-      log "WARN: some bundled .ipk failed to install (will retry via online install.sh)"
+  if [ -e "$OPKG_CACHE/SHA256SUMS" ] || [ -f "$STAGED/scripts/xkeen/antigoblin-usb-runtime.sh" ]; then
+    [ ! -e /opt/etc/init.d/doinstall ] || die "Conflicting Entware bootstrap on this volume"
+    /bin/sh "$STAGED/scripts/xkeen/antigoblin-usb-runtime.sh" >>"$LOG" 2>&1 ||
+      die "USB package installation failed"
+    export ANTIGOBLIN_USB_LOCAL=1
+    # LTE and DHCP can still be negotiating when the local install finishes.
+    i=0
+    until LD_LIBRARY_PATH= ndmc -c 'show interface' 2>/dev/null | grep -Eq 'defaultgw:[[:space:]]+yes'; do
+      [ "$i" -lt 90 ] || die "No active WAN for policy creation"
+      sleep 2
+      i=$((i + 1))
+    done
   fi
 
   # sing-box ships pre-installed at /opt/sbin/sing-box in the USB tarball.
@@ -189,15 +140,13 @@ if [ ! -f "$DONE_FLAG" ]; then
 
   # Success — arm the done-flag BEFORE self-removal so that a race (init
   # re-invocation, unlikely but possible) sees the flag and exits early.
-  touch "$DONE_FLAG"
+  touch "$DONE_FLAG" || die "Cannot mark install complete"
   log "=== AntiGoblin first-boot done, removing self from init.d ==="
   [ -n "$SELF" ] && rm -f "$SELF"
 
   exit 0
 ) &
-    worker_pid=$!
-    printf '%s\n' "$worker_pid" > "$PID_FILE"
-  fi
+
 fi
 
 # Swallow the subshell's status: when rc.unslung sources us, a non-zero here
