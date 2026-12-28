@@ -27,6 +27,7 @@ netstat() {
   echo 'tcp 0 0 127.0.0.1:1236 192.0.2.1:443 ESTABLISHED 22/xray'
 }
 EOF
+sed -n '/^XKEEN_FD_WARN_PERCENT=/,/^}$/p' "$root/ui/xkeen-manager/backend/xkeen-runtime.sh" >> "$fix/opt/share/xkeen-manager/api/xkeen-runtime.sh"
 cat > "$fix/opt/sbin/xray" <<'EOF'
 #!/bin/sh
 [ "$2" = -test ] && [ ! -f "$fix/old" ]
@@ -43,6 +44,17 @@ request() {
 }
 echo '{"outbounds":[{"tag":"vless-reality","protocol":"vless","settings":{"vnext":[{"address":"vpn.test","port":443}]},"streamSettings":{"network":"xhttp","tlsSettings":{"alpn":["h3"]},"xhttpSettings":{"extra":{"downloadSettings":{"address":"down.test","port":8443,"tlsSettings":{"alpn":["h2"]}}}}}}]}' > "$live"
 echo '{"outbounds":[{"tag":"vless-reality","protocol":"masque","settings":{"address":"mq.test","port":443},"streamSettings":{"network":"masque","tlsSettings":{"alpn":["h2"]},"masqueSettings":{"headers":{"Authorization":"sensitive-marker"}}}}]}' > "$fix/mq"
+# Only the soft limit should affect FD pressure.
+mkdir -p "$fix/proc/22/fd"
+for i in 1 2 3 4 5 6 7 8; do touch "$fix/proc/22/fd/$i"; done
+echo 'Max open files 4095 8192 files' > "$fix/proc/22/limits"
+request GET stack-info '.runtime | .fdWarnPercent==80 and .fdCriticalPercent==95 and .fdWarn==3276 and .fdCritical==3891'
+echo 'Max open files 10 8192 files' > "$fix/proc/22/limits"
+request GET health '.healthStatus=="fd_warn" and .xrayFd=={count:8,limit:10,severity:"warn"}'
+echo 'Max open files 8 8192 files' > "$fix/proc/22/limits"
+request GET health '.healthStatus=="fd_critical" and .xrayFd.severity=="critical"'
+echo 'Max open files unlimited unlimited files' > "$fix/proc/22/limits"
+request GET health '.healthStatus=="ok" and .xrayFd.severity=="ok" and .xrayFd.limit==0'
 touch "$fix/old"
 request GET health '.services.xray.masque==false and .vpnTunnel.transport=="udp" and .vpnTunnel.total==1 and .vpnTunnel.download=="↓ down.test:8443 h2"'
 request POST outbounds '.ok==false' < "$fix/mq"

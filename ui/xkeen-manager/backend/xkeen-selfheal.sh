@@ -23,8 +23,6 @@ XKEEN_MARK=""
 XRAY_PID=""
 XRAY_FD_COUNT=0
 XRAY_FD_LIMIT=0
-XRAY_FD_WARN_THRESHOLD=400
-XRAY_FD_CRITICAL_THRESHOLD=600
 XRAY_FD_CRITICAL_STREAK_REQUIRED=3
 XRAY_REMOTE_HOST=""
 XRAY_REMOTE_PORT=0
@@ -301,13 +299,10 @@ capture_health_metrics() {
 
   capture_xray_remote_socket_metrics
 
-  if [ "${XRAY_FD_COUNT:-0}" -ge "$XRAY_FD_CRITICAL_THRESHOLD" ]; then
-    HEALTH_STATUS="fd_critical"
-    return 0
-  fi
-  if [ "${XRAY_FD_COUNT:-0}" -ge "$XRAY_FD_WARN_THRESHOLD" ]; then
-    HEALTH_STATUS="fd_warn"
-  fi
+  case "$(xkeen_fd_severity "$XRAY_FD_COUNT" "$XRAY_FD_LIMIT")" in
+    critical) HEALTH_STATUS="fd_critical"; return 0 ;;
+    warn) HEALTH_STATUS="fd_warn" ;;
+  esac
 
   if [ "${XRAY_REMOTE_FIN_WAIT_COUNT:-0}" -ge "$XRAY_REMOTE_FIN_WAIT_CRITICAL_THRESHOLD" ]; then
     HEALTH_STATUS="vpn_fin_critical"
@@ -596,7 +591,7 @@ dump_xray_diagnostics() {
     printf '=== xray fd diagnostic snapshot %s ===\n' "$TS"
     printf 'trigger: %s\n' "${HEALTH_STATUS:-unknown}"
     printf 'pid: %s\n' "${XRAY_PID:-0}"
-    printf 'fd: %s/%s (warn=%s critical=%s)\n' "${XRAY_FD_COUNT:-0}" "${XRAY_FD_LIMIT:-0}" "$XRAY_FD_WARN_THRESHOLD" "$XRAY_FD_CRITICAL_THRESHOLD"
+    printf 'fd: %s/%s (warn=%s%% critical=%s%%)\n' "${XRAY_FD_COUNT:-0}" "${XRAY_FD_LIMIT:-0}" "$XKEEN_FD_WARN_PERCENT" "$XKEEN_FD_CRITICAL_PERCENT"
     printf 'mem_kb: %s/%s\n' "${MEM_AVAILABLE_KB:-0}" "${MEM_TOTAL_KB:-0}"
     printf 'conntrack: %s/%s\n' "${CONNTRACK_COUNT:-0}" "${CONNTRACK_MAX:-0}"
     printf 'vpn_remote: %s:%s (%s)\n' "${XRAY_REMOTE_HOST:-unknown}" "${XRAY_REMOTE_PORT:-0}" "${XRAY_REMOTE_IP:-unknown}"

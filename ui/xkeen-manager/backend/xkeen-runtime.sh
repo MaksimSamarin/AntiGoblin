@@ -89,6 +89,23 @@ xkeen_has_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Unknown or unlimited soft limits must not trigger FD recovery.
+# Use awk to avoid overflowing 32-bit shell arithmetic on MIPS routers.
+XKEEN_FD_WARN_PERCENT=80
+XKEEN_FD_CRITICAL_PERCENT=95
+xkeen_fd_severity() {
+  LC_ALL=C awk -v used="${1:-}" -v limit="${2:-}" \
+    -v warn="$XKEEN_FD_WARN_PERCENT" -v critical="$XKEEN_FD_CRITICAL_PERCENT" 'BEGIN {
+    if (used !~ /^[0-9]+$/ || limit !~ /^[0-9]+$/ || limit+0 <= 0) {
+      print "ok"; exit
+    }
+    pct = (used+0) / (limit+0) * 100
+    if (pct >= critical) print "critical"
+    else if (pct >= warn) print "warn"
+    else print "ok"
+  }'
+}
+
 # --- Shared cross-process lock -----------------------------------------
 #
 # mkdir is atomic, so a plain `mkdir "$LOCK_DIR"` gives us mutual exclusion.
