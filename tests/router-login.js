@@ -79,6 +79,10 @@ async function request(url, options) {
   const proc = spawn("sh", ["-c", script], { env, stdio: ["pipe","pipe","inherit"] });
   let output = "";
   proc.stdout.on("data", chunk => { output += chunk; });
+  // uhttpd may reject the headers and exit before Node writes the body.
+  // Accept a closed pipe only when the CGI actually returned an HTTP 401.
+  let writeError;
+  proc.stdin.on("error", error => { writeError = error; });
   proc.stdin.end(options.body);
   await new Promise((resolve, reject) => {
     proc.on("error", reject);
@@ -88,6 +92,7 @@ async function request(url, options) {
   const setCookie = headers.match(/Set-Cookie: ([^;]+);/i);
   if (setCookie) { assert(headers.includes("HttpOnly")); jar = setCookie[1]; }
   const status = Number(headers.match(/Status: (\d+)/)[1]);
+  if (writeError && !(writeError.code === "EPIPE" && status === 401)) throw writeError;
   assert(!body.includes(cookie));
   return new Response(body, {status});
 }
