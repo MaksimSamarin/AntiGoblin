@@ -1,16 +1,6 @@
 #!/bin/sh
-# Запуск установщика AntiGoblin через Keenetic Web CLI.
-#
-# Использование в http://192.168.1.1/a после установки Entware:
-#
-#   exec sh -c "/opt/bin/curl -fsSL https://raw.githubusercontent.com/MaksimSamarin/AntiGoblin/main/scripts/xkeen/antigoblin-web-cli-install.sh | /opt/bin/sh"
-#
-# Если curl ещё не установлен в Entware:
-#
-#   exec sh -c "/opt/bin/opkg install curl >/dev/null 2>&1; /opt/bin/curl -fsSL https://raw.githubusercontent.com/MaksimSamarin/AntiGoblin/main/scripts/xkeen/antigoblin-web-cli-install.sh | /opt/bin/sh"
-#
-# Этот скрипт не ставит Entware. Он только запускает обычный on-router
-# установщик AntiGoblin из Web CLI без отдельного SSH-подключения.
+# Legacy bootstrap for an existing Entware shell. The router Web CLI
+# does not provide a portable way to execute shell scripts.
 
 set -eu
 

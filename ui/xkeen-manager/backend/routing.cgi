@@ -258,6 +258,7 @@ get_kind() {
     kind=repair-runtime|*'&kind=repair-runtime'|kind=repair-runtime'&'*)
       printf 'repair-runtime'
       ;;
+    kind=auth-exchange) printf 'auth-exchange' ;;
     kind=login|*'&kind=login'|kind=login'&'*)
       printf 'login'
       ;;
@@ -603,6 +604,19 @@ emit_logs() {
   exit 0
 }
 
+# Ethernet usually has "via ADDRESS dev IFACE", LTE may only have
+# "dev IFACE scope link". Do not treat a device name as a gateway.
+default_route_field() {
+  /opt/bin/awk -v field="$1" '
+    $1 == "default" || $1 == "nexthop" {
+      for (i = 2; i < NF; i++) {
+        if ($i == field) { print $(i+1); exit }
+      }
+      for (i = 2; i <= NF; i++) if ($i == "dev") exit
+    }
+  '
+}
+
 emit_stack_info() {
   XRAY_VER="$("$XRAY_BIN" version 2>/dev/null | head -n 1 | /opt/bin/awk '{print $2}')"
   SB_VER="$(/opt/sbin/sing-box version 2>/dev/null | head -n 1 | /opt/bin/awk '{print $3}')"
@@ -634,12 +648,13 @@ emit_stack_info() {
     fi
   fi
 
-  WAN_IFACE="$(ip route show default 2>/dev/null | /opt/bin/awk '/^default/{print $5; exit}')"
+  DEFAULT_ROUTE="$(ip -4 route show default 2>/dev/null || :)"
+  WAN_IFACE="$(printf '%s\n' "$DEFAULT_ROUTE" | default_route_field dev)"
   WAN_IP=""
   if [ -n "$WAN_IFACE" ]; then
     WAN_IP="$(ip addr show "$WAN_IFACE" 2>/dev/null | /opt/bin/awk '/inet /{print $2; exit}' | cut -d/ -f1)"
   fi
-  GW="$(ip route show default 2>/dev/null | /opt/bin/awk '/^default/{print $3; exit}')"
+  GW="$(printf '%s\n' "$DEFAULT_ROUTE" | default_route_field via)"
   LAN_NET="$(ip route show 2>/dev/null | /opt/bin/awk '/scope link/ && /^(192\.168\.|10\.|172\.)/ {print $1; exit}')"
 
   POLICY_BLOCK="$(LD_LIBRARY_PATH= ndmc -c 'show ip policy' 2>/dev/null)"
@@ -1054,6 +1069,73 @@ auth_set_cookie_pair() {
   '
 }
 
+# Forward only the router's native /auth challenges. The browser computes
+# NDW4 proofs. Passwords, proof bodies and headers stay out of temp files.
+router_auth_exchange() {
+  case "${CONTENT_LENGTH:-}" in ''|*[!0-9]*) json_unauthorized; return ;; esac
+  [ "$CONTENT_LENGTH" -le 4096 ] && [ "${HTTP_X_ANTIGOBLIN_AUTH:-}" = 1 ] || {
+    json_unauthorized; return;
+  }
+  endpoint="$(router_auth_endpoint)"
+  [ -n "$endpoint" ] || { json_err "Router address unavailable"; return; }
+  body="$(head -c "$CONTENT_LENGTH" | /opt/bin/jq -cse '
+    def b64: type == "string" and length > 0 and length <= 256 and
+      (explode | all(.[]; (. >= 65 and . <= 90) or (. >= 97 and . <= 122) or
+        (. >= 48 and . <= 57) or . == 43 or . == 47 or . == 61 or . == 95 or . == 45));
+    def valid: (.login | type == "string" and length > 0 and length <= 128)
+                and (.nonce | b64);
+    select(length == 1) | .[0] |
+    if .step == "methods" then {step}
+    elif .step == "nonce" and valid then {step, login, nonce}
+    elif .step == "proof" and valid and (.proof | b64) then {step, login, nonce, proof}
+    elif .step == "finish" and valid and (."signature-proof" | b64)
+      then {step, login, nonce, "signature-proof"}
+    else empty end' 2>/dev/null)" || { json_unauthorized; return; }
+  step="$(printf '%s' "$body" | /opt/bin/jq -r .step)"
+  # Pass variable headers and data over stdin, never on curl's command line.
+  response="$(
+    {
+      printf '%s' "${HTTP_USER_AGENT:-xkeen-manager}" | /opt/bin/jq -Rsr '"user-agent = " + @json'
+      if [ "$step" != methods ]; then
+        printf '%s' "${HTTP_COOKIE:-}" | /opt/bin/jq -Rsr '"header = " + (("Cookie: " + .) | @json)'
+        printf '%s' "$body" | /opt/bin/jq -cr '"data = " + (del(.step) | tojson | @json)'
+      fi
+    } | /opt/bin/curl -q --noproxy '*' -s --connect-timeout 3 --max-time 8 \
+          -H 'Content-Type: application/json' -K - -o /dev/null -D - "http://$endpoint/auth"
+  )" || { json_err "Router sign-in unavailable"; return; }
+  code="$(printf '%s\n' "$response" | /opt/bin/awk '/^HTTP\// {code=$2} END {print code}')"
+  if [ "$step" = methods ]; then
+    [ "$code" = 401 ] || { json_err "Unexpected router response"; return; }
+    if ! printf '%s\n' "$response" | grep -iq '^www-authenticate:.*x-ndw4-interactive'; then
+      if printf '%s\n' "$response" | grep -Eiq '^www-authenticate:.*x-ndw2-interactive|^x-ndm-challenge:'; then
+        json_ok '{"ok":true,"method":"ndw2"}'
+      else
+        json_err "Unsupported router sign-in"
+      fi
+      return
+    fi
+    answer='{"ok":true,"method":"ndw4"}'
+  elif [ "$step" = finish ]; then
+    [ "$code" = 200 ] || { json_invalid_credentials; return; }
+    answer='{"ok":true}'
+  else
+    [ "$code" = 401 ] || { json_invalid_credentials; return; }
+    data="$(auth_header_value X-NDM-Data "$response")"
+    [ -n "$data" ] || { json_invalid_credentials; return; }
+    answer="$(printf '%s' "$data" | /opt/bin/base64 -d 2>/dev/null |
+      /opt/bin/jq -ce --arg phase "$step" '
+        if $phase == "nonce" then select(.salt and .nonce and .iter and .memcost) | {salt,nonce,iter,memcost}
+        else select(.signature) | {signature} end')" || { json_invalid_credentials; return; }
+  fi
+  name="$(auth_param_value session_cookie "$response")"
+  cookie="$(auth_set_cookie_pair "$name" "$response")"
+  if [ -n "$cookie" ]; then
+    printf '%s\n' "$cookie" | grep -Eq '^[A-Za-z0-9_.-]+=[a-zA-Z0-9_+/=-]+$' || { json_unauthorized; return; }
+    printf 'Set-Cookie: %s; Path=/; HttpOnly; SameSite=Strict; Max-Age=300\r\n' "$cookie"
+  fi
+  json_ok "$answer"
+}
+
 router_auth_login() {
   REQUEST_HOST="$(router_auth_endpoint)"
   if [ -z "$REQUEST_HOST" ]; then
@@ -1242,6 +1324,10 @@ case "$REQUEST_METHOD" in
     ;;
   POST)
     KIND="$(get_kind)"
+    if [ "$KIND" = auth-exchange ]; then
+      router_auth_exchange
+      exit 0
+    fi
     # Auth before body for anything that isn't login/logout — otherwise an
     # unauthenticated client can waste CGI processes uploading a 512KB body
     # only to fail the session check afterward. Login/logout themselves

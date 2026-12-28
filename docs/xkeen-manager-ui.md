@@ -31,7 +31,7 @@ UI state:
 
 Backend:
 
-- `/opt/share/xkeen-manager/api/routing.cgi` — HTTP API (`kind=state|outbounds|singbox|repair-runtime|restart-svc|probe|subscription-fetch|health|stack-info|logs|login|logout`)
+- `/opt/share/xkeen-manager/api/routing.cgi` — HTTP API (`kind=state|outbounds|singbox|repair-runtime|restart-svc|probe|subscription-fetch|health|stack-info|logs|login|auth-exchange|logout`)
 - `/opt/share/xkeen-manager/api/xkeen-selfheal.sh` — watchdog (15 сек tick + cron.1min страховка)
 - `/opt/share/xkeen-manager/api/xkeen-runtime.sh` — shared runtime builder (iptables/ipset/DNS-cache/lock)
 
@@ -210,7 +210,11 @@ http://<router-ip>:<port>/     (по умолчанию 8899)
 
 ## Авторизация
 
-UI использует логин и пароль от веб-интерфейса Keenetic.
+Введи в AntiGoblin логин и пароль от веб-интерфейса Keenetic или Netcraze. Панель проверяет, какой способ входа предлагает роутер. Для NDW4 браузер вычисляет подтверждение входа и проверяет подпись роутера. При отказе NDW4 панель не отправляет пароль повторно через NDW2. Для старых прошивок с NDW2 остаётся прежняя форма.
+
+Для вычислений NDW4 используется локальная сборка [hash-wasm 4.12.0](https://www.npmjs.com/package/hash-wasm/v/4.12.0) под лицензией MIT. Файл `hash-wasm.min.js` содержит текст лицензии и три UMD-модуля из каталога `dist` пакета в порядке `argon2`, `sha3`, `hmac`. При входе не нужны запросы к CDN.
+
+Другой способ входа — нажать «Открыть роутер», авторизоваться в соседней вкладке и вернуться в AntiGoblin. Используй один браузер и одинаковое имя или IP в обеих вкладках.
 
 При входе и проверке сессии приоритет имеет `ROUTER_AUTH_HOST` из `/opt/etc/antigoblin.conf`. Например, `ROUTER_AUTH_HOST=10.0.0.1` или `ROUTER_AUTH_HOST=10.0.0.1:8080` для нестандартного порта HTTP. Здесь нужен адрес самого роутера в домашней сети. Порт панели AntiGoblin и внешний HTTPS-порт Keenetic к этой настройке не относятся.
 
