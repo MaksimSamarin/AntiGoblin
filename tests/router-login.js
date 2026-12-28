@@ -20,7 +20,7 @@ const script = functions.map(name => {
   '\nrouter_auth_endpoint() { echo "127.0.0.1:$PORT"; }\nrouter_auth_exchange\n';
 
 const user = "admin", input = randomBytes(12).toString("hex") + "тест";
-const salt = randomBytes(16), nonce = randomBytes(24).toString("base64");
+const salt = randomBytes(16), nonce = randomBytes(24).toString("base64") + "%@#=:/";
 const cookie = "ndm_session=" + randomBytes(16).toString("hex");
 const mac = (key, data) => createHmac("sha3-512", key).update(data).digest();
 let legacy = false, wrongServer = false, completed = 0, jar = "", clientKey, serverKey, stored, transcript;
@@ -46,6 +46,7 @@ const router = http.createServer(async (req, res) => {
     res.setHeader("X-NDM-Data", Buffer.from(JSON.stringify(object)).toString("base64"));
     res.writeHead(401).end();
   };
+  if (data.proof || data["signature-proof"]) assert.equal(data.nonce, nonce);
   if (data.proof) {
     if (data.proof !== sign(transcript)) return res.writeHead(401).end();
     const signature = mac(serverKey, transcript).toString("base64");
@@ -71,7 +72,9 @@ async function request(url, options) {
   assert(url.endsWith("kind=auth-exchange"));
   assert(!options.body.includes(input));
   const env = { ...process.env, PORT: String(router.address().port), HTTP_COOKIE: jar,
-    HTTP_X_ANTIGOBLIN_AUTH: options.headers["X-AntiGoblin-Auth"],
+    // Match uhttpd's real CGI environment: custom X-headers are not passed.
+    HTTP_HOST: "router.test:8899", HTTP_ORIGIN: options.origin ?? "http://router.test:8899",
+    CONTENT_TYPE: options.headers["Content-Type"],
     CONTENT_LENGTH: String(Buffer.byteLength(options.body)), HTTP_USER_AGENT: "Mock browser" };
   const proc = spawn("sh", ["-c", script], { env, stdio: ["pipe","pipe","inherit"] });
   let output = "";
@@ -102,6 +105,25 @@ async function main() {
   serverKey = mac(root, "NDW4 Interactive Server Key");
   stored = createHash("sha3-512").update(clientKey).digest();
   await new Promise(resolve => router.listen(0, "127.0.0.1", resolve));
+  for (const [origin, mime] of [
+    ["", "application/json"], ["null", "application/json"],
+    ["http://router.test:8898", "application/json"],
+    ["http://router.test:8899.attacker.invalid", "application/json"],
+    ["http://router.test:8899", "text/plain"]
+  ]) {
+    const reply = await request("?kind=auth-exchange", {origin,
+      headers: {"Content-Type": mime}, body: JSON.stringify({step:"methods"})});
+    assert.equal(reply.status, 401);
+  }
+  await assert.rejects(ctx.ndw4SignIn(user, input, async () => ({
+    iter: 2, memcost: 8, nonce: "invalid\nnonce", salt: salt.toString("base64")
+  })), /Unsupported NDW4/);
+  // A rejected handshake precedes any password check.
+  ctx.fetch = async () => new Response(null, { status: 401 });
+  for (const step of ["methods", "nonce"]) {
+    await assert.rejects(ctx.exchangeLogin(step), error => error.message === vm.runInContext("T.authUnavailable", ctx));
+  }
+  ctx.fetch = request;
   assert((await ctx.loginToRouter(user, input)).ok);
   assert.equal(completed, 1);
   await assert.rejects(ctx.loginToRouter(user, input + "x"), error => error.message === vm.runInContext("T.authRejected",ctx));
