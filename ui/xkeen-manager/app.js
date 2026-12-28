@@ -1,5 +1,5 @@
 const STORAGE_KEY = "xkeen-manager-state-v7";
-const APP_VERSION = "1.5.3";
+const APP_VERSION = "1.5.4";
 let appliedStateSnapshot = null;
 let currentApplyStep = "";
 let appUpdateTimer = null;
@@ -2359,10 +2359,12 @@ async function probeProxy(config) {
 async function exchangeLogin(step, payload = {}) {
   const response = await fetchWithTimeout("./api/routing.cgi?kind=auth-exchange", {
     method: "POST", cache: "no-store", credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-AntiGoblin-Auth": "1" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...payload, step })
   });
-  if (response.status === 401) throw new Error(T.authRejected);
+  if (response.status === 401 && (step === "proof" || step === "finish")) {
+    throw new Error(T.authRejected);
+  }
   if (!response.ok) throw new Error(T.authUnavailable);
   return parseResponseOrThrow(response);
 }

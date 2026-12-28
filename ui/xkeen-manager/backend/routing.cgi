@@ -1073,9 +1073,17 @@ auth_set_cookie_pair() {
 # NDW4 proofs. Passwords, proof bodies and headers stay out of temp files.
 router_auth_exchange() {
   case "${CONTENT_LENGTH:-}" in ''|*[!0-9]*) json_unauthorized; return ;; esac
-  [ "$CONTENT_LENGTH" -le 4096 ] && [ "${HTTP_X_ANTIGOBLIN_AUTH:-}" = 1 ] || {
-    json_unauthorized; return;
-  }
+  # Entware uhttpd only exports a fixed set of CGI headers. Use the
+  # browser's Origin and a non-simple content type, never a custom header.
+  # Host is used solely for comparison, never as the upstream address.
+  case "${CONTENT_TYPE:-}" in
+    application/json|'application/json; charset=utf-8') ;;
+    *) json_unauthorized; return ;;
+  esac
+  [ "$CONTENT_LENGTH" -le 4096 ] && [ -n "${HTTP_HOST:-}" ] && {
+    [ "${HTTP_ORIGIN:-}" = "http://$HTTP_HOST" ] ||
+    [ "${HTTP_ORIGIN:-}" = "https://$HTTP_HOST" ]
+  } || { json_unauthorized; return; }
   endpoint="$(router_auth_endpoint)"
   [ -n "$endpoint" ] || { json_err "Router address unavailable"; return; }
   body="$(head -c "$CONTENT_LENGTH" | /opt/bin/jq -cse '
@@ -1083,10 +1091,11 @@ router_auth_exchange() {
       (explode | all(.[]; (. >= 65 and . <= 90) or (. >= 97 and . <= 122) or
         (. >= 48 and . <= 57) or . == 43 or . == 47 or . == 61 or . == 95 or . == 45));
     def valid: (.login | type == "string" and length > 0 and length <= 128)
-                and (.nonce | b64);
+                and (.nonce | type == "string" and length > 0 and length <= 256 and
+                  (explode | all(.[]; . >= 33 and . <= 126)));
     select(length == 1) | .[0] |
     if .step == "methods" then {step}
-    elif .step == "nonce" and valid then {step, login, nonce}
+    elif .step == "nonce" and valid and (.nonce | b64) then {step, login, nonce}
     elif .step == "proof" and valid and (.proof | b64) then {step, login, nonce, proof}
     elif .step == "finish" and valid and (."signature-proof" | b64)
       then {step, login, nonce, "signature-proof"}

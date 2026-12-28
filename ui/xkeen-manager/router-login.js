@@ -11,9 +11,10 @@ async function ndw4SignIn(login, password, exchange, hash = globalThis.hashwasm)
   };
   const nonce = encode(crypto.getRandomValues(new Uint8Array(16)));
   const first = await exchange("nonce", { login, nonce });
-  // Match the cost parameters supported by the Netcraze web panel.
+  // The router nonce is opaque printable text, not necessarily Base64.
+  // Preserve its exact bytes in the transcript and both subsequent requests.
   if (first.iter !== 2 || first.memcost !== 8 || typeof first.nonce !== "string"
-      || !/^[a-zA-Z0-9+/=_-]{1,256}$/.test(first.nonce)) {
+      || !/^[\x21-\x7e]{1,256}$/.test(first.nonce)) {
     throw new Error("Unsupported NDW4 parameters");
   }
   const root = await hash.argon2id({ password, salt: decode(first.salt, 16),
