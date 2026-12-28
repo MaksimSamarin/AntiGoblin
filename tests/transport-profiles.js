@@ -7,14 +7,14 @@ const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../ui/xkeen-manager");
 const app = path.join(root, "app.js");
 const dummy = new Proxy({}, { get: () => () => {} });
-let payload, requestBody;
+let payload, requestBody, updateIntervalHours;
 const ctx = {
   __ANTIGOBLIN_HEADLESS__: true,
   localStorage: dummy, window: dummy, AbortController, setTimeout, clearTimeout,
   document: { getElementById: () => dummy, querySelectorAll: () => [], documentElement: dummy },
   fetch: async (_, options) => {
     requestBody = JSON.parse(options.body);
-    return { ok: true, json: async () => ({ ok: true, raw: payload }) };
+    return { ok: true, json: async () => ({ ok: true, raw: payload, updateIntervalHours }) };
   }
 };
 vm.createContext(ctx);
@@ -73,21 +73,53 @@ async function main() {
   ctx.mergeSubscription(profile, "other", parse(links), () => "other");
   const changed = links.map(s => s.replace("vpn.example.org", "new.example.org"));
   payload = Buffer.from(Buffer.from(changed.join("\n")).toString("base64")).toString("base64");
+  const renderList = ctx.renderSubscriptionsList;
+  const renderCard = sub => {
+    let card;
+    ctx.document.createElement = () => (card = { dataset: {} });
+    renderList({ subscriptions: [sub] });
+    return card.innerHTML;
+  };
   ctx.stateForTest = state;
   vm.runInContext("state = stateForTest; renderProxiesPanel = renderSubscriptionsList = persistState = () => {}; showToast = () => ({update(){}})", ctx);
+  updateIntervalHours = 12;
   await ctx.refreshSubscription("s");
   assert.equal(requestBody.sendHwid, false);
   const opted = ctx.normalizeSubscriptionEntry({ ...profile.subscriptions[0], sendHwid: true, hwid: "other" });
   assert.equal(opted.sendHwid, true);
   assert(!("hwid" in opted));
   assert.equal(ctx.normalizeSubscriptionEntry({ ...opted, sendHwid: "true" }).sendHwid, false);
+  assert.equal(opted.updateIntervalHours, 12);
+  opted.autoRefresh = false;
   profile.subscriptions[0] = opted;
+  assert(ctx.subscriptionSchedule(opted).managed && ctx.subscriptionSchedule(opted).enabled);
+  ctx.toggleSubscriptionAutoFailover("s", true);
+  assert(opted.autoFailover);
+  assert.match(ctx.subscriptionSchedule(opted).label, /12/);
+  assert(ctx.subscriptionSchedule(opted).next);
+  assert(!renderCard(opted).includes('data-act="toggle-auto-refresh"'));
+  assert(renderCard(opted).includes('data-act="toggle-auto-failover"'));
+  ctx.toggleSubscriptionAutoRefresh("s", true);
+  assert.equal(opted.autoRefresh, false);
+  assert.equal(opted.updateIntervalHours, 12);
+  updateIntervalHours = 0;
+  await ctx.refreshSubscription("s");
+  assert.equal(opted.autoRefresh, false);
+  assert.equal(opted.updateIntervalHours, 0);
+  assert(!ctx.subscriptionSchedule(opted).managed && !opted.autoFailover);
+  assert.equal(ctx.subscriptionSchedule(opted).next, "");
+  assert(renderCard(opted).includes('data-act="toggle-auto-refresh"'));
+  assert.match(ctx.subscriptionSchedule(opted).label, /6/);
+  ctx.toggleSubscriptionAutoRefresh("s", true);
+  updateIntervalHours = 2;
   await ctx.refreshSubscription("s");
   assert.deepEqual(requestBody, { url: opted.url, sendHwid: true });
   assert.equal(chosen().config.address, "new.example.org");
   assert.equal(chosen().name, "Вариант");
   assert.equal(profile.proxies.length, 12);
   assert.equal(profile.proxies.filter(p => p.source === "other" && p.config.address === "vpn.example.org").length, 6);
+  assert.equal(opted.updateIntervalHours, 2);
+  updateIntervalHours = 48;
   const snapshot = JSON.stringify(profile.proxies);
   payload = Buffer.from([links[0], links[0]].join("\n")).toString("base64");
   await ctx.refreshSubscription("s");
@@ -98,6 +130,7 @@ async function main() {
   assert.equal(JSON.stringify(profile.proxies), snapshot);
   assert.equal(profile.subscriptions[0].lastFetched, beforeRefresh);
   assert(profile.subscriptions[0].lastError);
+  assert.equal(opted.updateIntervalHours, 2);
   const m = profile.proxies.find(p => p.config.protocol === "masque");
   ctx.setActiveProxy(m.id);
   assert.notEqual(profile.activeProxyId, m.id);

@@ -16,7 +16,10 @@ mkdir -p "$APP/api" "$XRAY" "$(dirname "$SB")" "$FIX/opt/etc/init.d" \
   "$FIX/opt/bin" "$FIX/opt/sbin" "$FIX/opt/var/log" "$FIX/opt/var/run" "$FIX/tmp"
 tr -d '\r' < "$REPO/scripts/xkeen/antigoblin-subscription-refresh.sh" |
   sed "s@/opt/@$FIX/opt/@g; s@/tmp/xkeen-@$FIX/tmp/xkeen-@g" > "$FIX/antigoblin-subscription-refresh.sh"
-touch "$APP/app.js" "$APP/api/subscription-refresh.js" "$APP/api/subscription-candidate.js"
+cp "$REPO/ui/xkeen-manager/app.js" "$APP/"
+cp "$REPO/ui/xkeen-manager/backend/subscription-refresh.js" "$APP/api/"
+touch "$APP/api/subscription-candidate.js"
+cp "$(command -v base64)" "$FIX/opt/bin/base64"
 cat > "$FIX/opt/bin/jq" <<'JQ'
 #!/bin/sh
 case "$(uname -s)" in MINGW*|MSYS*) exec "$REAL_JQ" -b "$@" ;; esac
@@ -27,6 +30,11 @@ cat > "$APP/api/xkeen-runtime.sh" <<'RUNTIME'
 XKEEN_LOCK_DIR="$FIX/runtime.lock"
 XKEEN_REDIRECT_PORT=61219
 xkeen_masque_supported() { return 1; }
+xkeen_subscription_interval() { echo 2; }
+xkeen_subscription_curl() {
+  printf 'vless://00000000-0000-0000-0000-000000000001@moved.example:443?security=none&rimeId=stable#%s\n' "$LABEL" > "$3"
+  if [ "$STATE_CHANGE" = yes ]; then echo ' ' >> "$FIX/opt/share/xkeen-manager/xkeen-ui-state.json"; fi
+}
 xkeen_lock_acquire() { mkdir "$XKEEN_LOCK_DIR"; }
 xkeen_lock_release() { rmdir "$XKEEN_LOCK_DIR"; }
 xkeen_tproxy_ready() { [ -f "$FIX/udp" ]; }
@@ -51,6 +59,7 @@ NETSTAT
 cat > "$FIX/opt/bin/qjs" <<'QJS'
 #!/bin/sh
 test ! -d "$FIX/runtime.lock" || exit 51
+case "$2" in */subscription-refresh.js) shift; exec node "$@" ;; esac
 test "$5" = "$FIX/opt/share/xkeen-manager/app.js" || test "$6" = "$FIX/opt/share/xkeen-manager/app.js" || exit 52
 test -d "$5" || exit 53
 printf '%s\n' "$4" >> "$FIX/isolated-checks"
@@ -126,7 +135,7 @@ chmod +x "$FIX/opt/bin/"* "$FIX/opt/sbin/"* "$FIX/opt/etc/init.d/"*
 
 reset_fixture() {
   cat > "$STATE" <<'JSON'
-{"activeProfileId":"p","profiles":[{"id":"p","activeProxyId":"old","subscriptions":[{"id":"s","url":"https://example.test/","autoRefresh":true,"autoFailover":true,"lastFetched":10000000}],"proxies":[{"id":"old","source":"s"},{"id":"a","source":"s"},{"id":"b","source":"s"}]}]}
+{"activeProfileId":"p","profiles":[{"id":"p","activeProxyId":"old","subscriptions":[{"id":"s","url":"https://example.test/","autoRefresh":true,"updateIntervalHours":0,"autoFailover":true,"lastFetched":10000000}],"proxies":[{"id":"old","source":"s"},{"id":"a","source":"s"},{"id":"b","source":"s"}]}]}
 JSON
   cp "$STATE" "$FIX/original"
   for f in "$XRAY/04_outbounds.json" "$XRAY/05_routing.json" "$SB"; do echo old > "$f"; done
@@ -257,6 +266,57 @@ export LIVE_PROBE=bad
 tick 10000; tick 10060
 test "$(wc -l < "$FIX/restarts")" -eq 2
 cmp "$FIX/stale.json" "$STATE"
+
+# A scheduled provider update can change the active key with both toggles off.
+provider_fixture() {
+  reset_fixture
+  export LABEL=First
+  jq '.profiles[0] |= (
+    .subscriptions[0] |= (.autoRefresh=false | .autoFailover=false | .updateIntervalHours=1)
+    | .proxies |= .[:1]
+    | .proxies[0].config = {rimeId:"stable",protocol:"vless",address:"before.example"}
+  )' "$STATE" > "$FIX/provider.json"
+  cp "$FIX/provider.json" "$STATE"
+}
+provider_fixture
+tick 13599
+no_restart
+tick 13600
+grep -q moved.example "$FIX/restarts"
+grep -q ':61080' "$FIX/probes"
+jq -e '.profiles[0] | .activeProxyId=="old" and .proxies[0].config.address=="moved.example"
+  and .subscriptions[0].updateIntervalHours==2 and .subscriptions[0].lastFailoverAt==null' "$STATE" >/dev/null
+export LABEL=Renamed
+tick 20800
+jq -e '.profiles[0].proxies[0].name=="Renamed"' "$STATE" >/dev/null
+test "$(wc -l < "$FIX/restarts")" -eq 1
+
+provider_fixture
+export INVALID_CONFIG=yes
+tick 13600
+no_restart
+grep -q config_invalid "$LOG"
+jq -e '.profiles[0].proxies[0].config.address=="before.example"' "$STATE" >/dev/null
+
+provider_fixture
+export LIVE_PROBE=bad
+tick 13600
+tick 13660
+test "$(wc -l < "$FIX/restarts")" -eq 2
+grep -q rollback_restored "$LOG"
+for f in "$XRAY/04_outbounds.json" "$XRAY/05_routing.json" "$SB"; do test "$(cat "$f")" = old; done
+jq -e '.profiles[0] | .proxies[0].config.address=="before.example" and .subscriptions[0].lastError' "$STATE" >/dev/null
+export LIVE_PROBE=ok
+tick 20800
+test "$(wc -l < "$FIX/restarts")" -eq 3
+jq -e '.profiles[0].proxies[0].config.address=="moved.example"' "$STATE" >/dev/null
+
+provider_fixture
+export STATE_CHANGE=yes
+tick 13600
+no_restart
+grep -q 'configuration changed during checks' "$LOG"
+jq -e '.profiles[0].subscriptions[0].lastFetched==10000000' "$STATE" >/dev/null
 
 # No scenario may restart Xray through the asset-less stock init script.
 test ! -e "$FIX/s24xray-used"

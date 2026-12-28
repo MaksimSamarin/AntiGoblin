@@ -24,13 +24,39 @@ xkeen_router_hwid() (
   printf '%s\n' "$uuid" | grep -Ex '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 )
 
+# Emit hours, or zero when no valid interval was advertised. A redirect or a proxy CONNECT response
+# may carry its own headers. Only the final successful response sets the timer.
+xkeen_subscription_interval() {
+  LC_ALL=C awk '
+    { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
+    /^HTTP\/[0-9.]+[ \t]/ {
+      success = ($2 ~ /^2[0-9][0-9]$/)
+      count = 0
+      headers = 1
+      next
+    }
+    /^$/ { headers = 0 }
+    headers && tolower($0) ~ /^profile-update-interval:/ {
+      sub(/^[^:]*:[ \t]*/, "")
+      sub(/[ \t]+$/, "")
+      hours = $0
+      count++
+    }
+    END {
+      if (success && count == 1 && hours ~ /^[0-9]+$/ && hours+0 >= 1)
+        print (hours+0 > 720 ? 720 : hours+0)
+      else print 0
+    }
+  ' "$1"
+}
+
 # Both callers validate the HTTPS host before invoking this helper.
 xkeen_subscription_curl() (
-  endpoint="$1"; host="$2"; destination="$3"; send_hwid="$4"
+  endpoint="$1"; host="$2"; destination="$3"; send_hwid="$4"; headers="$5"
   set -- -q -fsS --globoff --proto '=https' --max-time 10 --max-filesize 262144 \
     -H 'Accept: application/json, text/plain, */*' \
     -H 'Accept-Language: ru-RU,ru;q=0.9,en;q=0.8' \
-    -H "Origin: https://$host" -H "Referer: https://$host/" -o "$destination"
+    -H "Origin: https://$host" -H "Referer: https://$host/" -D "$headers" -o "$destination"
   if [ "$send_hwid" = true ]; then
     uid_value="$(xkeen_router_hwid)" || return 125
     # Pass the ID on stdin, not in the process list. Do not follow a

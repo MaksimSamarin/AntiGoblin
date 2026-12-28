@@ -18,7 +18,7 @@ LIVE_DIR=/opt/etc/xray/configs
 LIVE_SB=/opt/etc/sing-box/xkeen.json
 
 [ -f "$STATE" ] && [ -f "$APP" ] && [ -f "$WORKER" ] && [ -f "$CANDIDATE_WORKER" ] || exit 0
-ENABLED="$(jq '[.profiles[]?.subscriptions[]? | select(.autoRefresh == true)] | length' "$STATE" 2>/dev/null || echo 0)"
+ENABLED="$(jq '[.profiles[]?.subscriptions[]? | select(.autoRefresh == true or .updateIntervalHours != 0)] | length' "$STATE" 2>/dev/null || echo 0)"
 case "$ENABLED" in ''|*[!0-9]*) ENABLED=0 ;; esac
 [ "$ENABLED" -gt 0 ] || exit 0
 
@@ -243,20 +243,25 @@ apply_candidate() {
     return 1
   fi
 
-  jq --arg profile "$PROFILE_ID" --arg sub "$SUBSCRIPTION_ID" \
-    --arg old "$OLD_PROXY_ID" --arg proxy "$CANDIDATE_ID" \
-    --argjson removeOld "$REMOVE_OLD" --argjson now "$(date +%s000)" '
-    (.profiles[] | select(.id == $profile)) |= (
-      .activeProxyId = $proxy
-      | if $removeOld then .proxies = [.proxies[] | select(.id != $old)] else . end
-      | (.subscriptions[] | select(.id == $sub)) |= (
-          .lastError = null
-          | .lastFailoverAt = $now
-          | .lastFailoverFrom = $old
-          | .lastFailoverTo = $proxy
-        )
-    )' \
-    "$NEW_STATE" > "$WORK_DIR/switched-state.json" || return 1
+  # An in-place refresh keeps the selection and the failover history.
+  if [ "$7" = refresh ]; then
+    cp "$NEW_STATE" "$WORK_DIR/switched-state.json" || return 1
+  else
+    jq --arg profile "$PROFILE_ID" --arg sub "$SUBSCRIPTION_ID" \
+      --arg old "$OLD_PROXY_ID" --arg proxy "$CANDIDATE_ID" \
+      --argjson removeOld "$REMOVE_OLD" --argjson now "$(date +%s000)" '
+      (.profiles[] | select(.id == $profile)) |= (
+        .activeProxyId = $proxy
+        | if $removeOld then .proxies = [.proxies[] | select(.id != $old)] else . end
+        | (.subscriptions[] | select(.id == $sub)) |= (
+            .lastError = null
+            | .lastFailoverAt = $now
+            | .lastFailoverFrom = $old
+            | .lastFailoverTo = $proxy
+          )
+      )' \
+      "$NEW_STATE" > "$WORK_DIR/switched-state.json" || return 1
+  fi
 
   xray_redirect_ready || return 1
   SWITCH_PENDING=1
@@ -266,7 +271,11 @@ apply_candidate() {
      persist_state "$WORK_DIR/switched-state.json"; then
     SWITCH_PENDING=0
     STATE_CHANGED=0
-    log "subscription_failover switched profile=$PROFILE_ID proxy_id=$CANDIDATE_ID"
+    if [ "$7" = refresh ]; then
+      log "subscription_refresh active_update_applied profile=$PROFILE_ID"
+    else
+      log "subscription_failover switched profile=$PROFILE_ID proxy_id=$CANDIDATE_ID"
+    fi
     return 0
   fi
   log "subscription_failover promotion_failed profile=$PROFILE_ID"
@@ -320,13 +329,20 @@ trap 'exit 1' INT TERM
 cp "$STATE" "$BASE_STATE" || exit 1
 : > "$RESULTS"
 
-NOW_MS=$(( $(date +%s) * 1000 ))
+# Avoid millisecond arithmetic in 32-bit shells. Older subscriptions without
+# interval metadata get a discovery fetch after an hour. A zero interval
+# restores the previous opt-in schedule. Failed requests also start a timer.
+NOW_MS="$(date +%s)000"
 JOBS="$(jq -r --argjson now "$NOW_MS" '
   .profiles[]? as $profile
   | $profile.subscriptions[]?
-  | select(.autoRefresh == true)
-  | (.autoRefreshIntervalHours // 6) as $hours
-  | select(((.lastFetched // 0) + ($hours * 3600000)) <= $now)
+  | select(.autoRefresh == true or .updateIntervalHours != 0)
+  | (if .updateIntervalHours == null then 1
+     elif .updateIntervalHours == 0 then (.autoRefreshIntervalHours // 6)
+     else .updateIntervalHours end) as $interval
+  | (if ($interval | type) == "number" and $interval >= 1 and ($interval | floor) == $interval
+     then ([$interval,720] | min) else 6 end) as $hours
+  | select(([(.lastFetched // 0), (.lastRefreshAttempt // 0)] | max) + ($hours * 3600000) <= $now)
   | [$profile.id, .id, (.sendHwid == true), .url] | @tsv
 ' "$BASE_STATE" 2>/dev/null | head -n 4)"
 
@@ -364,18 +380,22 @@ if [ -n "$JOBS" ]; then printf '%s\n' "$JOBS"; fi | while IFS="$(printf '\t')" r
       esac ;;
   esac
 
-  BODY="$WORK_DIR/body-$SUB_ID"
-  xkeen_subscription_curl "$URL" "$HOST_PART" "$BODY" "$SEND_HWID" 2>/dev/null
+  BODY="$WORK_DIR/body"
+  HEADERS="$WORK_DIR/headers"
+  rm -f "$BODY" "$HEADERS"
+  xkeen_subscription_curl "$URL" "$HOST_PART" "$BODY" "$SEND_HWID" "$HEADERS" 2>/dev/null
   RC=$?
   if [ "$RC" -ne 0 ] || [ ! -s "$BODY" ]; then
     jq -cn --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" --arg rc "$RC" \
       '{profileId:$profileId,subId:$subId,now:$now,ok:false,error:("scheduled fetch failed rc="+$rc)}' >> "$RESULTS"
     continue
   fi
+  HOURS="$(xkeen_subscription_interval "$HEADERS" 2>/dev/null)" || HOURS=0
   # Avoid passing subscription credentials or >128 KiB in an argv element.
   /opt/bin/base64 < "$BODY" | tr -d '\r\n ' |
     jq -Rsc --arg profileId "$PROFILE_ID" --arg subId "$SUB_ID" --argjson now "$NOW_MS" \
-      '{profileId:$profileId,subId:$subId,now:$now,ok:true,bodyBase64:.}' >> "$RESULTS"
+      --argjson hours "${HOURS:-0}" \
+      '{profileId:$profileId,subId:$subId,now:$now,ok:true,updateIntervalHours:$hours,bodyBase64:.}' >> "$RESULTS"
 done
 
 if [ -s "$RESULTS" ]; then
@@ -395,37 +415,50 @@ fi
 FAILOVER_ROW="$(jq -r '
   .activeProfileId as $profileId
   | .profiles[]? | select(.id == $profileId) as $profile
-  | $profile.subscriptions[]? | select(.autoRefresh == true and .autoFailover == true) as $sub
+  | $profile.subscriptions[]? | select((.autoRefresh == true or .updateIntervalHours != 0) and .autoFailover == true) as $sub
   | $profile.proxies[]? | select(.id == $profile.activeProxyId and .source == $sub.id)
   | [$profile.id, $sub.id, .id, (.stale // false)] | @tsv
 ' "$NEW_STATE" 2>/dev/null | head -n 1)"
 
-run_failover() {
-  [ -n "$FAILOVER_ROW" ] || return 0
+probe_active() {
   IFS="$(printf '\t')" read -r ACTIVE_PROFILE FAILOVER_SUB ACTIVE_PROXY ACTIVE_STALE <<EOF
 $FAILOVER_ROW
 EOF
   PROBE_KEY="$ACTIVE_PROFILE:$ACTIVE_PROXY"
   initial_pid="$(xray_redirect_pid)"
-  [ -n "$initial_pid" ] && cmp -s "$BASE_STATE" "$STATE" && probe_due || return 0
+  [ -n "$initial_pid" ] && cmp -s "$BASE_STATE" "$STATE" && probe_due || return 1
   if [ "$ACTIVE_STALE" != "true" ]; then
     if probe_socks 61080; then
       save_probe_state "$PROBE_KEY" "$PROBE_NOW" 0
-      return 0
+      return 1
     fi
     # A local outage is not evidence of an upstream failure.
-    [ "$(xray_redirect_pid)" = "$initial_pid" ] || return 0
+    [ "$(xray_redirect_pid)" = "$initial_pid" ] || return 1
     FAILURES=$((FAILURES + 1))
     log "subscription_failover active_probe_failed profile=$ACTIVE_PROFILE count=$FAILURES"
     if [ "$FAILURES" -lt 3 ]; then
       save_probe_state "$PROBE_KEY" "$PROBE_NOW" "$FAILURES"
-      return 0
+      return 1
     fi
+  fi
+  return 0
+}
+
+run_subscription_checks() {
+  if [ -z "$ACTIVE_ROW" ]; then
+    [ -n "$FAILOVER_ROW" ] && probe_active || return 0
   fi
 
   MASQUE=false
   if jq -e 'any(.profiles[]?.proxies[]?; .config.protocol == "masque")' "$NEW_STATE" >/dev/null 2>&1 &&
      xkeen_masque_supported; then MASQUE=true; fi
+  if [ -n "$ACTIVE_ROW" ]; then
+    IFS="$(printf '\t')" read -r ACTIVE_PROFILE ACTIVE_SUB ACTIVE_PROXY <<EOF
+$ACTIVE_ROW
+EOF
+    refresh_active
+    return $?
+  fi
   LAST_CANDIDATE="$(cat "$FAILOVER_CURSOR" 2>/dev/null || true)"
   CANDIDATES="$(jq -r --argjson masque "$MASQUE" --arg profile "$ACTIVE_PROFILE" --arg sub "$FAILOVER_SUB" \
     --arg active "$ACTIVE_PROXY" --arg last "$LAST_CANDIDATE" '
@@ -459,7 +492,51 @@ EOF
   save_probe_state "$PROBE_KEY" "$(date +%s)" 0
 }
 
-run_failover || exit 0
+# Provider refreshes can move the selected endpoint without changing its ID.
+# Never infer a replacement from the order or name of keys in the feed.
+refresh_active() {
+  initial_pid="$(xray_redirect_pid)"
+  [ -n "$initial_pid" ] || return 1
+  dir="$WORK_DIR/refreshed"
+  if build_candidate "$ACTIVE_PROXY" "$dir"; then
+    # Defaults and metadata can change without altering the running configs.
+    if jq -es 'length == 2 and .[0] == .[1]' "$dir/outbounds.json" "$LIVE_DIR/04_outbounds.json" >/dev/null 2>&1 &&
+       jq -es 'length == 2 and .[0] == .[1]' "$dir/routing.json" "$LIVE_DIR/05_routing.json" >/dev/null 2>&1 &&
+       jq -es 'length == 2 and .[0] == .[1]' "$dir/singbox.json" "$LIVE_SB" >/dev/null 2>&1; then
+      return 0
+    fi
+    acquire_current_runtime && [ "$(xray_redirect_pid)" = "$initial_pid" ] || return 1
+    if apply_candidate "$ACTIVE_PROFILE" "$ACTIVE_SUB" "$ACTIVE_PROXY" false "$ACTIVE_PROXY" "$dir" refresh; then
+      save_probe_state "$ACTIVE_PROFILE:$ACTIVE_PROXY" "$(date +%s)" 0
+      return 0
+    fi
+  fi
+
+  # Keep the new schedule and unrelated updates, but never persist a rejected
+  # key. Otherwise the next refresh would see it as already applied.
+  log "subscription_refresh active_update_rejected"
+  jq -e --slurpfile base "$BASE_STATE" --arg profile "$ACTIVE_PROFILE" --arg sub "$ACTIVE_SUB" --arg proxy "$ACTIVE_PROXY" '
+    ($base[0].profiles[] | select(.id == $profile) | .proxies[] | select(.id == $proxy)) as $old
+    | (.profiles[] | select(.id == $profile)) |= (
+        (.proxies[] | select(.id == $proxy)) = $old
+        | (.subscriptions[] | select(.id == $sub)).lastError = "active key update failed; previous key kept"
+      )' "$NEW_STATE" > "$WORK_DIR/rejected.json" &&
+    mv "$WORK_DIR/rejected.json" "$NEW_STATE"
+}
+
+ACTIVE_ROW=
+if [ "$STATE_CHANGED" = 1 ]; then
+  ACTIVE_ROW="$(jq -r --slurpfile base "$BASE_STATE" '
+    .activeProfileId as $profileId
+    | .profiles[]? | select(.id == $profileId) as $profile
+    | $profile.proxies[]? | select(.id == $profile.activeProxyId and .stale != true) as $proxy
+    | $profile.subscriptions[]? | select(.id == $proxy.source and .updateIntervalHours > 0) as $sub
+    | $base[0].profiles[]? | select(.id == $profileId) | .proxies[]?
+    | select(.id == $proxy.id and (.config | del(.name, .rimeId)) != ($proxy.config | del(.name, .rimeId)))
+    | [$profileId, $sub.id, $proxy.id] | @tsv
+  ' "$NEW_STATE")" || exit 1
+fi
+run_subscription_checks || exit 0
 if [ "$STATE_CHANGED" = 1 ]; then
   if [ "$RUNTIME_LOCK_HELD" = 0 ]; then acquire_current_runtime || exit 0; fi
   BACKUP="$STATE.bak-sub-auto-$(date +%Y%m%d-%H%M%S)"

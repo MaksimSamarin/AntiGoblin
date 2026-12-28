@@ -48,7 +48,7 @@
   for (const job of jobs) {
     const profile = (state.profiles || []).find((item) => item.id === job.profileId);
     const sub = profile && (profile.subscriptions || []).find((item) => item.id === job.subId);
-    if (!profile || !sub || sub.autoRefresh !== true) continue;
+    if (!profile || !sub || !subscriptionRefreshEnabled(sub)) continue;
     sub.lastRefreshAttempt = job.now;
     if (!job.ok) {
       sub.lastError = String(job.error || "scheduled fetch failed").slice(0, 200);
@@ -67,6 +67,8 @@
       profile, sub.id, parsed.configs, key => stableId(sub.id, key)
     );
     sub.lastFetched = job.now;
+    sub.updateIntervalHours = normalizeUpdateIntervalHours(job.updateIntervalHours);
+    if (!subscriptionRefreshEnabled(sub)) sub.autoFailover = false;
     sub.lastError = activeRemoved ? "active key disappeared upstream; kept last-known config" : null;
     sub.lastRefreshStats = { added, kept, removed };
     refreshed++;
