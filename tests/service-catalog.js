@@ -84,8 +84,10 @@ assert(!voice.some((cidr) => JSON.stringify(C.catalog).includes(cidr)), "arbitra
 const source = fs.readFileSync("ui/xkeen-manager/app.js", "utf8").replace(/\r\n/g, "\n");
 const extract = (name) => { const start = source.indexOf(`function ${name}(`); return source.slice(start, source.indexOf("\n}\n", start) + 2); };
 const context = { AntiGoblinServices: C, T: {}, uniq: C.unique, newId: () => "generated", normalizeProxyEntry: (x) => x,
-  normalizeSubscriptionEntry: (x) => x, normalizeProxyConfig: () => ({}), normalizeMuxConfig: () => ({}), createEmptyGroup: () => blank };
-vm.createContext(context); vm.runInContext(extract("normalizeProfile"), context);
+  normalizeSubscriptionEntry: (x) => x, normalizeProxyConfig: () => ({}), normalizeMuxConfig: () => ({}), createEmptyGroup: () => blank,
+  validTransport: () => true };
+vm.createContext(context);
+vm.runInContext(extract("proxyPinSupported") + "\n" + extract("pruneGroupProxyPins") + "\n" + extract("normalizeProfile"), context);
 const profile = context.normalizeProfile({ id: "p", groups: [JSON.parse(JSON.stringify(first))] });
 assert.deepEqual(JSON.parse(JSON.stringify(profile.groups[0])), { ...first, note: "" });
 console.log("PASS: catalog ownership, custom rules, local voice CIDRs, unknown presets and safe empty groups");
