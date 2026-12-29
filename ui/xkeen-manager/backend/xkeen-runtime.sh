@@ -51,6 +51,12 @@ xkeen_subscription_curl() (
 XRAY_BIN=/opt/sbin/xray
 [ ! -x /opt/libexec/antigoblin/xray ] || XRAY_BIN=/opt/libexec/antigoblin/xray
 
+# Probe the installed parser without opening any listeners or contacting a server.
+xkeen_hysteria_supported() {
+  printf '%s\n' '{"outbounds":[{"protocol":"hysteria","settings":{"version":2,"address":"example.org","port":443},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"example.org","alpn":["h3"]},"hysteriaSettings":{"version":2,"auth":"test"}}}]}' |
+    "$XRAY_BIN" run -test -c stdin: >/dev/null 2>&1
+}
+
 xkeen_masque_supported() {
   # Probe the actual parser, including vendor builds with backports.
   printf '%s\n' '{"outbounds":[{"protocol":"masque","settings":{"address":"example.org","port":443},"streamSettings":{"network":"masque","security":"tls","tlsSettings":{"serverName":"example.org","alpn":["h2"]},"masqueSettings":{}}}]}' |

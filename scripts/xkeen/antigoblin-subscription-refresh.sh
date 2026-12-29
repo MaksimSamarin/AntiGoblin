@@ -78,11 +78,11 @@ test_candidate() (
   CANDIDATE_ID="$1"
   CANDIDATE_DIR="$WORK_DIR/candidate-$CANDIDATE_ID"
   build_candidate "$CANDIDATE_ID" "$CANDIDATE_DIR" || return 1
-  PROTOCOL="$(jq -r '.protocol // "vless"' "$CANDIDATE_DIR/candidate.json" 2>/dev/null)"
+  TEST_VIA="$(jq -r '.testVia // (if .protocol == "hysteria2" then "singbox" else "xray" end)' "$CANDIDATE_DIR/candidate.json" 2>/dev/null)"
   if [ "$CANDIDATE_ID" = "$ACTIVE_PROXY" ]; then
     # A provider may move the selected rimeId to another endpoint. Only try
     # that identity again if the refreshed outbound really changed.
-    if [ "$PROTOCOL" = hysteria2 ]; then
+    if [ "$TEST_VIA" = singbox ]; then
       jq -e --slurpfile old "$LIVE_SB" '(.outbounds[] | select(.tag=="proxy")) !=
         ($old[0].outbounds[] | select(.tag=="proxy"))' "$CANDIDATE_DIR/singbox.json" >/dev/null || return 1
     else
@@ -90,7 +90,7 @@ test_candidate() (
         ($old[0].outbounds[] | select(.tag=="vless-reality"))' "$CANDIDATE_DIR/outbounds.json" >/dev/null || return 1
     fi
   fi
-  if [ "$PROTOCOL" = "hysteria2" ]; then
+  if [ "$TEST_VIA" = singbox ]; then
     jq '.inbounds = [.inbounds[] | select(.type == "mixed") | .listen = "127.0.0.1" | .listen_port = 62081]' \
       "$CANDIDATE_DIR/singbox.json" > "$CANDIDATE_DIR/singbox-test.json" || return 1
     /opt/sbin/sing-box check -c "$CANDIDATE_DIR/singbox-test.json" >/dev/null 2>&1 || return 1
@@ -423,6 +423,10 @@ EOF
     fi
   fi
 
+  XKEEN_NATIVE_HY2=0
+  if jq -e 'any(.profiles[]?.proxies[]?; .config.protocol == "hysteria2" and (.config.insecure != true))' "$NEW_STATE" >/dev/null 2>&1 &&
+     xkeen_hysteria_supported; then XKEEN_NATIVE_HY2=1; fi
+  export XKEEN_NATIVE_HY2
   MASQUE=false
   if jq -e 'any(.profiles[]?.proxies[]?; .config.protocol == "masque")' "$NEW_STATE" >/dev/null 2>&1 &&
      xkeen_masque_supported; then MASQUE=true; fi
